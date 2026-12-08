@@ -1,38 +1,45 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Download,
   Eye,
   ImagePlus,
-  Pipette,
+  Redo2,
   RotateCcw,
-  SlidersHorizontal,
   Sparkles,
   Undo2,
-  Wand2,
-  X,
 } from 'lucide-react';
-import { FineTunePanel } from './components/FineTunePanel';
-import { Slider } from './components/Slider';
+import { PrecisionScrubber } from './components/PrecisionScrubber';
+import { StudioDock } from './components/StudioDock';
+import {
+  ADJUST_TOOLS,
+  getAvailableFilmParams,
+  resolveActiveControl,
+  STUDIO_MODES,
+  type LightParam,
+  type SplitAxis,
+  type SplitZone,
+  type StudioFocusState,
+} from './components/studioConfig';
 import {
   buildAdaptiveLook,
   buildMatchReferenceState,
   SMART_LOOKS,
 } from './engine/adaptiveLooks';
+import { FILM_STOCKS, FILM_STOCK_LIST } from './engine/filmStocks';
 import {
   analyzeImage,
   computeWbFromSrgbPatch,
   sampleSourcePatch,
 } from './engine/imageAnalysis';
 import { loadBakedFilmLut, parseCubeLut, parseHaldClutPng } from './engine/lutParser';
-import { FILM_STOCKS } from './engine/filmStocks';
 import { solveRestoreDim, type DimSolution } from './engine/restoreDim';
 import { WebGLPhotoEngine } from './engine/webglEngine';
 import {
   cloneEditState,
   createDefaultEditState,
+  HSL_BAND_ORDER,
   type EditState,
+  type FilmStockId,
   type ImageStats,
   type Lut3D,
   type SavedRecipe,
@@ -40,11 +47,14 @@ import {
 } from './types/editor';
 import { createSampleTestPhoto } from './utils/samplePhoto';
 
-const RECIPES_STORAGE_KEY = 'emulsion_saved_recipes_v1';
+const RECIPES_STORAGE_KEY = 'dx35_saved_recipes_v1';
+const LEGACY_RECIPES_STORAGE_KEY = 'emulsion_saved_recipes_v1';
 
 function loadStoredRecipes(): SavedRecipe[] {
   try {
-    const raw = localStorage.getItem(RECIPES_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(RECIPES_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_RECIPES_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -69,6 +79,12 @@ function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   });
 }
 
+function snapValue(v: number, min: number, max: number, step: number): number {
+  const snapped = Math.round((v - min) / step) * step + min;
+  const decimals = Math.max(0, Math.ceil(-Math.log10(step)));
+  return Math.min(max, Math.max(min, Number(snapped.toFixed(decimals))));
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -76,6 +92,8 @@ export function App() {
   const sourceImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const refInputRef = useRef<HTMLInputElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastKeyHistoryTsRef = useRef<number>(0);
 
   const [hasImage, setHasImage] = useState(false);
   const [imageName, setImageName] = useState<string>('');
@@ -85,13 +103,25 @@ export function App() {
 
   const [editState, setEditState] = useState<EditState>(() => createDefaultEditState());
   const [history, setHistory] = useState<EditState[]>([]);
+  const [future, setFuture] = useState<EditState[]>([]);
   const [showOriginal, setShowOriginal] = useState(false);
-  const [fineTuneOpen, setFineTuneOpen] = useState(false);
+
+  const [focus, setFocus] = useState<StudioFocusState>({
+    mode: 'looks',
+    adjustTool: 'exposure',
+    wbParam: 'temperature',
+    splitZone: 'shadowTone',
+    splitAxis: 'amount',
+    hslBand: 'green',
+    hslAxis: 'density',
+    lightParam: 'exposure',
+    filmParam: 'filmStrength',
+  });
+  const [selectedRecipeIdx, setSelectedRecipeIdx] = useState(0);
 
   const [eyedropperActive, setEyedropperActive] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [isDraggingStage, setIsDraggingStage] = useState(false);
-  const [isDraggingRef, setIsDraggingRef] = useState(false);
   const [draggingShapePin, setDraggingShapePin] = useState(false);
 
   // Match Reference state
@@ -104,7 +134,7 @@ export function App() {
   const [activeFilmLut, setActiveFilmLut] = useState<Lut3D | null>(null);
   const [lutError, setLutError] = useState<string | null>(null);
 
-  // Saved recipes
+  // Saved recipes & export UI
   const [recipes, setRecipes] = useState<SavedRecipe[]>(() => loadStoredRecipes());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -116,9 +146,21 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2200);
+    const t = setTimeout(() => setToast(null), 2000);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Close export popover on outside click
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onDown);
+    return () => window.removeEventListener('pointerdown', onDown);
+  }, [exportMenuOpen]);
 
   // Persist recipes
   useEffect(() => {
@@ -151,7 +193,7 @@ export function App() {
     const src = sourceImageRef.current;
     if (!stage || !src) return;
 
-    const pad = 48;
+    const pad = 40;
     const availW = Math.max(120, stage.clientWidth - pad);
     const availH = Math.max(120, stage.clientHeight - pad);
     const scale = Math.min(availW / src.width, availH / src.height, 1.5);
@@ -212,12 +254,27 @@ export function App() {
     };
   }, [editState.filmStock, flashToast]);
 
-  // Push history helper for discrete actions (look clicks, WB picks, resets)
+  // Snapshot current state into Undo history (used before continuous drags or nudges)
+  const pushSnapshot = useCallback((snapshot: EditState) => {
+    setHistory((h) => [...h.slice(-29), cloneEditState(snapshot)]);
+    setFuture([]);
+  }, []);
+
+  // Push history helper for discrete actions
   const commitState = useCallback((next: EditState) => {
     setEditState((prev) => {
-      setHistory((h) => [...h.slice(-24), cloneEditState(prev)]);
+      setHistory((h) => [...h.slice(-29), cloneEditState(prev)]);
+      setFuture([]);
       return next;
     });
+  }, []);
+
+  const handleScrubberStart = useCallback(() => {
+    pushSnapshot(editState);
+  }, [editState, pushSnapshot]);
+
+  const handleFocusChange = useCallback((patch: Partial<StudioFocusState>) => {
+    setFocus((prev) => ({ ...prev, ...patch }));
   }, []);
 
   // Load any image source into the editor
@@ -235,15 +292,19 @@ export function App() {
       setHasImage(true);
       setEyedropperActive(false);
 
-      // Preserve current Smart Look adaptively if user already picked one; else start clean
       setEditState((prev) => {
-        if (prev.activeLook !== 'original' && prev.activeLook !== 'custom' && prev.activeLook !== 'reference') {
+        if (
+          prev.activeLook !== 'original' &&
+          prev.activeLook !== 'custom' &&
+          prev.activeLook !== 'reference'
+        ) {
           return buildAdaptiveLook(prev.activeLook, stats, solvedDim);
         }
         return createDefaultEditState();
       });
       setHistory([]);
-      computeDisplaySize();
+      setFuture([]);
+      requestAnimationFrame(() => computeDisplaySize());
     },
     [computeDisplaySize]
   );
@@ -264,9 +325,8 @@ export function App() {
     const sample = createSampleTestPhoto();
     mountSourceImage(sample, 'sample-courtyard.png');
     const stats = analyzeImage(sample);
-    // Apply Dense Natural right away so user sees the anti-HDR magic immediately
     setEditState(buildAdaptiveLook('dense_natural', stats));
-    flashToast('Loaded sample photo with Dense Natural — hold Space to compare');
+    flashToast('Sample loaded · Hold Space to compare');
   }, [mountSourceImage, flashToast]);
 
   // Match Reference image loader
@@ -284,9 +344,9 @@ export function App() {
         if (imageStats) {
           const matched = buildMatchReferenceState(imageStats, rStats);
           commitState(matched);
-          flashToast(`Matched tone & color from ${file.name}`);
+          flashToast(`Matched ${file.name}`);
         } else {
-          flashToast(`Reference loaded — open a photo to apply it`);
+          flashToast('Reference loaded · Open a photo to apply');
         }
       } catch (err) {
         flashToast(err instanceof Error ? err.message : 'Could not read reference image');
@@ -294,6 +354,19 @@ export function App() {
     },
     [imageStats, refThumbUrl, commitState, flashToast]
   );
+
+  const handleReapplyReference = useCallback(() => {
+    if (!imageStats || !refStats) return;
+    commitState(buildMatchReferenceState(imageStats, refStats));
+    flashToast('Reference look applied');
+  }, [imageStats, refStats, commitState, flashToast]);
+
+  const handleClearReference = useCallback(() => {
+    if (refThumbUrl) URL.revokeObjectURL(refThumbUrl);
+    setRefThumbUrl(null);
+    setRefName(null);
+    setRefStats(null);
+  }, [refThumbUrl]);
 
   const handleSelectSmartLook = useCallback(
     (lookId: SmartLookId) => {
@@ -305,13 +378,29 @@ export function App() {
       commitState(next);
       if (lookId === 'restore_dim' && dimSolution) {
         flashToast(
-          `Restore Dim · k=${dimSolution.k.toFixed(2)} · ×${dimSolution.b.toFixed(2)} · gains [${dimSolution.gains
-            .map((g) => g.toFixed(2))
-            .join(', ')}]`
+          `Restore Dim · k=${dimSolution.k.toFixed(2)} · ×${dimSolution.b.toFixed(2)}`
         );
       }
     },
     [imageStats, dimSolution, loadedLut, editState.lutStrength, commitState, flashToast]
+  );
+
+  const handleSelectFilmStock = useCallback(
+    (stockId: FilmStockId) => {
+      const stock = FILM_STOCKS[stockId];
+      commitState({
+        ...cloneEditState(editState),
+        activeLook: editState.activeLook === 'original' ? 'custom' : editState.activeLook,
+        filmStock: stockId,
+        filmStrength:
+          stockId === 'none'
+            ? 0
+            : stock.isBW
+              ? 1.0
+              : Math.max(editState.filmStrength, 0.75),
+      });
+    },
+    [editState, commitState]
   );
 
   const handleAutoWb = useCallback(() => {
@@ -320,20 +409,32 @@ export function App() {
     const nextTint = Math.max(-0.35, Math.min(0.35, -imageStats.neutralCastTint * 0.72));
     commitState({
       ...cloneEditState(editState),
+      activeLook: editState.activeLook === 'original' ? 'custom' : editState.activeLook,
       temperature: nextTemp,
       tint: nextTint,
     });
-    flashToast('Conservative Auto WB applied');
+    flashToast('Auto white balance applied');
   }, [imageStats, editState, commitState, flashToast]);
 
   const handleUndo = useCallback(() => {
     setHistory((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
+      setFuture((f) => [...f.slice(-29), cloneEditState(editState)]);
       setEditState(last);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [editState]);
+
+  const handleRedo = useCallback(() => {
+    setFuture((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setHistory((h) => [...h.slice(-29), cloneEditState(editState)]);
+      setEditState(next);
+      return prev.slice(0, -1);
+    });
+  }, [editState]);
 
   const handleReset = useCallback(() => {
     commitState(createDefaultEditState());
@@ -341,27 +442,331 @@ export function App() {
     flashToast('Reset to original');
   }, [commitState, flashToast]);
 
-  // Global keyboard shortcuts (Space to compare, Ctrl/Cmd+Z undo, Ctrl/Cmd+V paste image)
+  // Import custom .cube or RawTherapee HaldCLUT .png 3D LUT
+  const handleImportLut = useCallback(
+    async (file: File) => {
+      try {
+        const parsed = file.name.toLowerCase().endsWith('.png')
+          ? await parseHaldClutPng(file)
+          : parseCubeLut(await file.text(), file.name.replace(/\.cube$/i, ''));
+        setLoadedLut(parsed);
+        setLutError(null);
+        commitState({
+          ...cloneEditState(editState),
+          activeLook: editState.activeLook === 'original' ? 'custom' : editState.activeLook,
+          lutName: parsed.name,
+          lutStrength: 0.85,
+        });
+        setFocus((prev) => ({ ...prev, mode: 'film', filmParam: 'lutStrength' }));
+        flashToast(`Loaded ${parsed.size}³ LUT · ${parsed.name}`);
+      } catch (err) {
+        setLutError(err instanceof Error ? err.message : 'Invalid LUT file');
+      }
+    },
+    [editState, commitState, flashToast]
+  );
+
+  const handleClearLut = useCallback(() => {
+    setLoadedLut(null);
+    setLutError(null);
+    setEditState((p) => ({ ...p, lutName: null }));
+  }, []);
+
+  // Export full-res PNG or JPEG
+  const handleExport = useCallback(
+    async (format: 'jpeg' | 'png') => {
+      const engine = engineRef.current;
+      if (!engine || !hasImage) return;
+      setExporting(true);
+      setExportMenuOpen(false);
+      try {
+        const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+        const blob = await engine.exportBlob(editState, mime, 0.96);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const base = imageName.replace(/\.[^.]+$/, '') || 'dx35-edit';
+        a.href = url;
+        a.download = `${base}-${editState.activeLook}.${format === 'png' ? 'png' : 'jpg'}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        flashToast(`Exported ${format.toUpperCase()}`);
+      } catch (err) {
+        flashToast(err instanceof Error ? err.message : 'Export failed');
+      } finally {
+        setExporting(false);
+      }
+    },
+    [hasImage, editState, imageName, flashToast]
+  );
+
+  const handleSaveRecipe = useCallback(
+    (name: string) => {
+      const recipe: SavedRecipe = {
+        id: crypto.randomUUID(),
+        name,
+        createdAt: Date.now(),
+        state: cloneEditState(editState),
+      };
+      setRecipes((prev) => [recipe, ...prev]);
+      flashToast(`Saved "${name}"`);
+    },
+    [editState, flashToast]
+  );
+
+  const handleApplyRecipe = useCallback(
+    (recipe: SavedRecipe) => {
+      commitState({ ...cloneEditState(recipe.state), activeLook: 'custom' });
+      flashToast(`Applied "${recipe.name}"`);
+    },
+    [commitState, flashToast]
+  );
+
+  const handleDeleteRecipe = useCallback((id: string) => {
+    setRecipes((prev) => prev.filter((r) => r.id !== id));
+    setSelectedRecipeIdx(0);
+  }, []);
+
+  // Unified, zero-memorization spatial keyboard controller
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const isInput =
+      const isTextInput =
         target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
 
-      if (e.code === 'Space' && !isInput && hasImage) {
-        e.preventDefault();
-        setShowOriginal(true);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !isInput) {
-        e.preventDefault();
-        handleUndo();
-      } else if (e.key === 'Escape') {
+      if (e.key === 'Escape') {
+        if (isTextInput) {
+          target.blur();
+          return;
+        }
         setEyedropperActive(false);
         setExportMenuOpen(false);
+        return;
+      }
+
+      if (isTextInput) return;
+
+      // Undo / Redo
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (!hasImage) return;
+
+      // Hold Space to compare original
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setShowOriginal(true);
+        return;
+      }
+
+      // Direct 1-4 mode switching (printed directly on the 4 bottom tabs)
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setFocus((f) => ({ ...f, mode: 'looks' }));
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          setFocus((f) => ({ ...f, mode: 'adjust' }));
+          return;
+        }
+        if (e.key === '3') {
+          e.preventDefault();
+          setFocus((f) => ({ ...f, mode: 'film' }));
+          return;
+        }
+        if (e.key === '4') {
+          e.preventDefault();
+          setFocus((f) => ({ ...f, mode: 'recipes' }));
+          return;
+        }
+      }
+
+      // Tab / Shift+Tab cycles the 4 sections cleanly
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const curIdx = STUDIO_MODES.findIndex((m) => m.id === focus.mode);
+        const dir = e.shiftKey ? -1 : 1;
+        const nextIdx = (curIdx + dir + STUDIO_MODES.length) % STUDIO_MODES.length;
+        setFocus((f) => ({ ...f, mode: STUDIO_MODES[nextIdx].id }));
+        return;
+      }
+
+      // Left / Right arrows move across the visible square tile strip
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+
+        if (focus.mode === 'looks') {
+          const idx = SMART_LOOKS.findIndex((l) => l.id === editState.activeLook);
+          const baseIdx = idx === -1 ? 0 : idx;
+          const nextIdx = Math.max(0, Math.min(SMART_LOOKS.length - 1, baseIdx + dir));
+          if (nextIdx !== idx) {
+            handleSelectSmartLook(SMART_LOOKS[nextIdx].id);
+          }
+          return;
+        }
+
+        if (focus.mode === 'adjust') {
+          const idx = ADJUST_TOOLS.findIndex((t) => t.id === focus.adjustTool);
+          const nextIdx = Math.max(0, Math.min(ADJUST_TOOLS.length - 1, idx + dir));
+          setFocus((f) => ({ ...f, adjustTool: ADJUST_TOOLS[nextIdx].id }));
+          return;
+        }
+
+        if (focus.mode === 'film') {
+          const idx = FILM_STOCK_LIST.findIndex((s) => s.id === editState.filmStock);
+          const nextIdx = Math.max(0, Math.min(FILM_STOCK_LIST.length - 1, idx + dir));
+          if (nextIdx !== idx) {
+            handleSelectFilmStock(FILM_STOCK_LIST[nextIdx].id);
+          }
+          return;
+        }
+
+        if (focus.mode === 'recipes') {
+          const total = recipes.length + 1;
+          setSelectedRecipeIdx((prev) => Math.max(0, Math.min(total - 1, prev + dir)));
+          return;
+        }
+      }
+
+      // Up / Down arrows (or - / +) adjust the active scrubber value
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === '+' ||
+        e.key === '=' ||
+        e.key === '-'
+      ) {
+        const control = resolveActiveControl(editState, focus);
+        if (!control) return;
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastKeyHistoryTsRef.current > 650) {
+          pushSnapshot(editState);
+        }
+        lastKeyHistoryTsRef.current = now;
+        const dir = e.key === 'ArrowUp' || e.key === '+' || e.key === '=' ? 1 : -1;
+        const delta = (e.shiftKey ? control.fineStep : control.keyStep) * dir;
+        const nextVal = snapValue(control.value + delta, control.min, control.max, control.step);
+        setEditState((prev) => control.apply(prev, nextVal));
+        return;
+      }
+
+      // Backspace or 0 resets the active control
+      if (e.key === 'Backspace' || e.key === '0') {
+        const control = resolveActiveControl(editState, focus);
+        if (!control) return;
+        e.preventDefault();
+        if (Math.abs(control.value - control.defaultValue) > control.step * 0.5) {
+          pushSnapshot(editState);
+          setEditState((prev) => control.apply(prev, control.defaultValue));
+          flashToast(`Reset ${control.label}`);
+        }
+        return;
+      }
+
+      // Enter cycles sub-controls or applies selected recipe
+      if (e.key === 'Enter') {
+        if (focus.mode === 'adjust') {
+          if (focus.adjustTool === 'wb') {
+            e.preventDefault();
+            setFocus((f) => ({
+              ...f,
+              wbParam: f.wbParam === 'temperature' ? 'tint' : 'temperature',
+            }));
+            return;
+          }
+          if (focus.adjustTool === 'splitTone') {
+            e.preventDefault();
+            const order: { zone: SplitZone; axis: SplitAxis }[] = [
+              { zone: 'shadowTone', axis: 'amount' },
+              { zone: 'shadowTone', axis: 'hue' },
+              { zone: 'midtoneTone', axis: 'amount' },
+              { zone: 'midtoneTone', axis: 'hue' },
+              { zone: 'highlightTone', axis: 'amount' },
+              { zone: 'highlightTone', axis: 'hue' },
+            ];
+            const idx = order.findIndex(
+              (o) => o.zone === focus.splitZone && o.axis === focus.splitAxis
+            );
+            const next = order[(idx + 1) % order.length];
+            setFocus((f) => ({ ...f, splitZone: next.zone, splitAxis: next.axis }));
+            return;
+          }
+          if (focus.adjustTool === 'hsl') {
+            e.preventDefault();
+            if (e.shiftKey) {
+              const bIdx = HSL_BAND_ORDER.indexOf(focus.hslBand);
+              const nextBand = HSL_BAND_ORDER[(bIdx + 1) % HSL_BAND_ORDER.length];
+              setFocus((f) => ({ ...f, hslBand: nextBand }));
+            } else {
+              const axes = ['hue', 'sat', 'density'] as const;
+              const aIdx = axes.indexOf(focus.hslAxis);
+              setFocus((f) => ({ ...f, hslAxis: axes[(aIdx + 1) % axes.length] }));
+            }
+            return;
+          }
+          if (focus.adjustTool === 'light') {
+            e.preventDefault();
+            if (!editState.lightShape.enabled) {
+              pushSnapshot(editState);
+              setEditState((p) => ({
+                ...p,
+                activeLook: p.activeLook === 'original' ? 'custom' : p.activeLook,
+                lightShape: { ...p.lightShape, enabled: true },
+              }));
+              return;
+            }
+            const params: LightParam[] =
+              editState.lightShape.type === 'linear'
+                ? ['exposure', 'radius', 'angle']
+                : ['exposure', 'radius'];
+            const idx = params.indexOf(focus.lightParam);
+            setFocus((f) => ({ ...f, lightParam: params[(idx + 1) % params.length] }));
+            return;
+          }
+        }
+
+        if (focus.mode === 'film') {
+          e.preventDefault();
+          const params = getAvailableFilmParams(editState);
+          if (params.length > 1) {
+            const idx = params.findIndex((p) => p.id === focus.filmParam);
+            const next = params[(idx + 1) % params.length];
+            setFocus((f) => ({ ...f, filmParam: next.id }));
+          }
+          return;
+        }
+
+        if (focus.mode === 'recipes') {
+          e.preventDefault();
+          if (selectedRecipeIdx === 0) {
+            if (refStats) handleReapplyReference();
+            else refInputRef.current?.click();
+          } else {
+            const recipe = recipes[selectedRecipeIdx - 1];
+            if (recipe) handleApplyRecipe(recipe);
+          }
+        }
       }
     };
+
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setShowOriginal(false);
     };
+
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -385,7 +790,23 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('paste', onPaste);
     };
-  }, [hasImage, handleUndo, handleOpenPhotoFile, flashToast]);
+  }, [
+    hasImage,
+    focus,
+    editState,
+    recipes,
+    selectedRecipeIdx,
+    refStats,
+    handleUndo,
+    handleRedo,
+    handleSelectSmartLook,
+    handleSelectFilmStock,
+    handleReapplyReference,
+    handleApplyRecipe,
+    handleOpenPhotoFile,
+    pushSnapshot,
+    flashToast,
+  ]);
 
   // Canvas click for WB Eyedropper
   const handleCanvasClick = useCallback(
@@ -398,11 +819,14 @@ export function App() {
       const { temperature, tint } = computeWbFromSrgbPatch(r, g, b);
       commitState({
         ...cloneEditState(editState),
+        activeLook: editState.activeLook === 'original' ? 'custom' : editState.activeLook,
         temperature,
         tint,
       });
       setEyedropperActive(false);
-      flashToast(`WB neutralized (Temp ${Math.round(temperature * 100)}, Tint ${Math.round(tint * 100)})`);
+      flashToast(
+        `White balance set (${Math.round(temperature * 100)}, ${Math.round(tint * 100)})`
+      );
     },
     [eyedropperActive, editState, commitState, flashToast]
   );
@@ -432,91 +856,10 @@ export function App() {
     };
   }, [draggingShapePin, updateLightPinFromPointer]);
 
-  // Import custom .cube or RawTherapee HaldCLUT .png 3D LUT
-  const handleImportLut = useCallback(
-    async (file: File) => {
-      try {
-        const parsed = file.name.toLowerCase().endsWith('.png')
-          ? await parseHaldClutPng(file)
-          : parseCubeLut(await file.text(), file.name.replace(/\.cube$/i, ''));
-        setLoadedLut(parsed);
-        setLutError(null);
-        commitState({
-          ...cloneEditState(editState),
-          lutName: parsed.name,
-          lutStrength: 0.85,
-        });
-        flashToast(`Loaded ${parsed.size}³ LUT: ${parsed.name}`);
-      } catch (err) {
-        setLutError(err instanceof Error ? err.message : 'Invalid LUT file');
-      }
-    },
-    [editState, commitState, flashToast]
-  );
-
-  const handleClearLut = useCallback(() => {
-    setLoadedLut(null);
-    setLutError(null);
-    setEditState((p) => ({ ...p, lutName: null }));
-  }, []);
-
-  // Export full-res PNG or JPEG
-  const handleExport = useCallback(
-    async (format: 'jpeg' | 'png') => {
-      const engine = engineRef.current;
-      if (!engine || !hasImage) return;
-      setExporting(true);
-      setExportMenuOpen(false);
-      try {
-        const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-        const blob = await engine.exportBlob(editState, mime, 0.96);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const base = imageName.replace(/\.[^.]+$/, '') || 'emulsion-edit';
-        a.href = url;
-        a.download = `${base}-${editState.activeLook}.${format === 'png' ? 'png' : 'jpg'}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        flashToast(`Exported full-res ${format.toUpperCase()}`);
-      } catch (err) {
-        flashToast(err instanceof Error ? err.message : 'Export failed');
-      } finally {
-        setExporting(false);
-      }
-    },
-    [engineRef, hasImage, editState, imageName, flashToast]
-  );
-
-  const handleSaveRecipe = useCallback(
-    (name: string) => {
-      const recipe: SavedRecipe = {
-        id: crypto.randomUUID(),
-        name,
-        createdAt: Date.now(),
-        state: cloneEditState(editState),
-      };
-      setRecipes((prev) => [recipe, ...prev]);
-      flashToast(`Saved recipe "${name}"`);
-    },
-    [editState, flashToast]
-  );
-
-  const handleApplyRecipe = useCallback(
-    (recipe: SavedRecipe) => {
-      commitState({ ...cloneEditState(recipe.state), activeLook: 'custom' });
-      flashToast(`Applied "${recipe.name}"`);
-    },
-    [commitState, flashToast]
-  );
-
-  const handleDeleteRecipe = useCallback((id: string) => {
-    setRecipes((prev) => prev.filter((r) => r.id !== id));
-  }, []);
+  const activeControl = resolveActiveControl(editState, focus);
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-[#0b0b0c] text-[#ecece8]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-black text-white">
       {/* Hidden file inputs */}
       <input
         ref={fileInputRef}
@@ -541,523 +884,338 @@ export function App() {
         }}
       />
 
-      {/* Minimalist Top Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#0e0e10] px-4">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#ecece8]" />
-            <span className="text-[12px] font-semibold tracking-[0.22em] text-white">
-              EMULSION
+      {/* Minimal Pure-Black macOS Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/15 bg-black px-5">
+        <div className="flex min-w-0 items-center gap-4">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="grid h-4 w-4 grid-cols-2 grid-rows-2 border border-white">
+              <span className="bg-white" />
+              <span className="bg-black" />
+              <span className="bg-black" />
+              <span className="bg-white" />
+            </span>
+            <span className="font-mono text-[14px] font-semibold tracking-[0.2em] text-white">
+              DX35
             </span>
           </div>
-          {imageStats && (
-            <div className="hidden items-center gap-2 border-l border-white/10 pl-3 font-mono text-[10px] text-[#71717a] sm:flex">
-              <span className="max-w-[180px] truncate text-[#a1a1aa]">{imageName}</span>
-              <span>·</span>
-              <span>
-                {imageStats.width}×{imageStats.height}
-              </span>
-              <span>·</span>
-              <span title="Source median brightness (low-key editorial is 25-40%)">
-                Key {Math.round(imageStats.p50 * 100)}%
-              </span>
-              {imageStats.hdrFlatness > 0.45 && (
-                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] text-amber-300/90">
-                  Flat HDR detected
+
+          {hasImage && (
+            <div className="flex min-w-0 items-center gap-3 border-l border-white/15 pl-4">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex h-10 shrink-0 items-center gap-2 bg-black px-2 text-[13px] font-medium text-white/75 transition-colors hover:text-white"
+              >
+                <ImagePlus className="h-4 w-4" strokeWidth={1.7} />
+                <span>Open</span>
+              </button>
+
+              {imageName && (
+                <span className="hidden max-w-[220px] truncate text-[13px] text-white/45 md:inline">
+                  {imageName}
                 </span>
               )}
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-medium text-[#d4d4d8] transition-colors hover:border-white/25 hover:text-white"
-          >
-            <ImagePlus className="h-3.5 w-3.5" />
-            <span>Open</span>
-          </button>
+        {/* Right Document Actions — pure black, crisp legible labels */}
+        {hasImage && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={handleUndo}
+              disabled={history.length === 0}
+              title="Undo (⌘Z)"
+              className="flex h-10 w-10 items-center justify-center bg-black text-white/75 transition-colors hover:text-white disabled:pointer-events-none disabled:opacity-20"
+            >
+              <Undo2 className="h-[18px] w-[18px]" strokeWidth={1.7} />
+            </button>
 
-          {hasImage && (
-            <>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={handleRedo}
+              disabled={future.length === 0}
+              title="Redo (⌘⇧Z)"
+              className="flex h-10 w-10 items-center justify-center bg-black text-white/75 transition-colors hover:text-white disabled:pointer-events-none disabled:opacity-20"
+            >
+              <Redo2 className="h-[18px] w-[18px]" strokeWidth={1.7} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={() => setShowOriginal(true)}
+              onPointerUp={() => setShowOriginal(false)}
+              onPointerLeave={() => setShowOriginal(false)}
+              onPointerCancel={() => setShowOriginal(false)}
+              title="Hold (or hold Space) to compare with original"
+              className={`flex h-10 items-center gap-2 px-3.5 text-[13px] font-medium transition-colors ${
+                showOriginal
+                  ? 'bg-white text-black'
+                  : 'bg-black text-white/75 hover:text-white'
+              }`}
+            >
+              <Eye className="h-[18px] w-[18px]" strokeWidth={1.7} />
+              <span className="hidden sm:inline">Compare</span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={handleReset}
+              title="Reset all edits"
+              className="flex h-10 items-center gap-2 bg-black px-3.5 text-[13px] font-medium text-white/70 transition-colors hover:text-white"
+            >
+              <RotateCcw className="h-[17px] w-[17px]" strokeWidth={1.7} />
+              <span className="hidden sm:inline">Reset</span>
+            </button>
+
+            {/* Export Button & Pure-Black Square Popover */}
+            <div ref={exportMenuRef} className="relative ml-2">
               <button
                 type="button"
-                onClick={() => setEyedropperActive((v) => !v)}
-                title="1-Click White Balance Eyedropper (click any white/neutral surface)"
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                  eyedropperActive
-                    ? 'border-white bg-white text-black'
-                    : 'border-white/10 bg-white/[0.04] text-[#d4d4d8] hover:border-white/25 hover:text-white'
-                }`}
+                tabIndex={-1}
+                disabled={exporting}
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className="flex h-10 items-center gap-2 bg-white px-5 text-[13px] font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-40"
               >
-                <Pipette className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">WB Pick</span>
+                <Download className="h-4 w-4" strokeWidth={2} />
+                <span>{exporting ? 'Saving…' : 'Export'}</span>
               </button>
 
-              <button
-                type="button"
-                onPointerDown={() => setShowOriginal(true)}
-                onPointerUp={() => setShowOriginal(false)}
-                onPointerLeave={() => setShowOriginal(false)}
-                title="Hold (or hold Spacebar) to compare with original"
-                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                  showOriginal
-                    ? 'border-white bg-white text-black'
-                    : 'border-white/10 bg-white/[0.04] text-[#d4d4d8] hover:border-white/25 hover:text-white'
-                }`}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Compare</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleUndo}
-                disabled={history.length === 0}
-                title="Undo (Ctrl+Z)"
-                className="rounded-md border border-white/10 bg-white/[0.04] p-1.5 text-[#a1a1aa] transition-colors hover:text-white disabled:opacity-30"
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleReset}
-                title="Reset all edits"
-                className="rounded-md border border-white/10 bg-white/[0.04] p-1.5 text-[#a1a1aa] transition-colors hover:text-white"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-
-              {/* Export dropdown */}
-              <div className="relative ml-1">
-                <button
-                  type="button"
-                  disabled={exporting}
-                  onClick={() => setExportMenuOpen((v) => !v)}
-                  className="flex items-center gap-1.5 rounded-md bg-[#ecece8] px-3 py-1.5 text-[11px] font-semibold text-[#0b0b0c] transition-colors hover:bg-white disabled:opacity-50"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{exporting ? 'Exporting…' : 'Export'}</span>
-                </button>
-                {exportMenuOpen && (
-                  <div className="absolute right-0 top-full z-40 mt-1.5 w-44 rounded-md border border-white/15 bg-[#161618] p-1 shadow-2xl">
-                    <button
-                      type="button"
-                      onClick={() => handleExport('jpeg')}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-[11px] text-[#e4e4e7] hover:bg-white/10"
-                    >
-                      <span>JPEG High (96%)</span>
-                      <span className="font-mono text-[9px] text-[#71717a]">.jpg</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExport('png')}
-                      className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-[11px] text-[#e4e4e7] hover:bg-white/10"
-                    >
-                      <span>Lossless PNG</span>
-                      <span className="font-mono text-[9px] text-[#71717a]">.png</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+              {exportMenuOpen && (
+                <div className="absolute top-full right-0 z-50 mt-2 w-56 border border-white/25 bg-black p-1 shadow-[0_24px_60px_rgba(0,0,0,0.95)]">
+                  <button
+                    type="button"
+                    onClick={() => handleExport('jpeg')}
+                    className="flex h-12 w-full items-center justify-between bg-black px-3.5 text-left text-[13px] font-medium text-white transition-colors hover:bg-white hover:text-black"
+                  >
+                    <span>JPEG High</span>
+                    <span className="font-mono text-[12px] opacity-60">.JPG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('png')}
+                    className="flex h-12 w-full items-center justify-between bg-black px-3.5 text-left text-[13px] font-medium text-white transition-colors hover:bg-white hover:text-black"
+                  >
+                    <span>Lossless PNG</span>
+                    <span className="font-mono text-[12px] opacity-60">.PNG</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
-      {/* Main Studio Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left / Center Canvas Stage */}
-        <main
-          ref={stageRef}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDraggingStage(true);
-          }}
-          onDragLeave={() => setIsDraggingStage(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDraggingStage(false);
-            const file = e.dataTransfer.files?.[0];
-            if (file && file.type.startsWith('image/')) {
-              handleOpenPhotoFile(file);
-            } else if (file && file.name.toLowerCase().endsWith('.cube')) {
-              handleImportLut(file);
-            }
-          }}
-          className={`relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-[#0b0b0c] transition-colors ${
-            isDraggingStage ? 'bg-[#141418]' : ''
-          }`}
-        >
-          {webglError && (
-            <div className="max-w-md rounded-lg border border-red-500/30 bg-red-950/30 p-5 text-center text-xs text-red-200">
-              {webglError}
+      {/* 3-Column Full-Height Pure-Black Studio: [Left Vertical Slider] [Center Photo] [Right VSCO Tiles] */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-black md:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
+          {/* Left Full-Height Vertical Slider Rail */}
+          {hasImage && (
+            <div className="flex h-full shrink-0">
+              {activeControl ? (
+                <PrecisionScrubber
+                  label={activeControl.label}
+                  value={activeControl.value}
+                  min={activeControl.min}
+                  max={activeControl.max}
+                  step={activeControl.step}
+                  nudgeStep={activeControl.keyStep}
+                  defaultValue={activeControl.defaultValue}
+                  hueSpectrum={activeControl.hueSpectrum}
+                  format={activeControl.format}
+                  onInteractionStart={handleScrubberStart}
+                  onChange={(v) => setEditState((prev) => activeControl.apply(prev, v))}
+                />
+              ) : (
+                <PrecisionScrubber
+                  label={
+                    focus.adjustTool === 'light' && focus.mode === 'adjust'
+                      ? 'Light Off'
+                      : 'Strength'
+                  }
+                  value={0}
+                  min={0}
+                  max={1}
+                  defaultValue={0}
+                  format={() => '—'}
+                  disabled
+                  onChange={() => {}}
+                />
+              )}
             </div>
           )}
 
-          {/* Always keep canvas mounted so WebGL2 context stays initialized */}
-          <div
-            className={`relative transition-opacity duration-200 ${
-              hasImage ? 'opacity-100' : 'pointer-events-none opacity-0'
-            }`}
-            style={{
-              width: hasImage ? displaySize.w : 1,
-              height: hasImage ? displaySize.h : 1,
+          {/* Center Full-Height Pure-Black Canvas Stage */}
+          <main
+            ref={stageRef}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingStage(true);
             }}
+            onDragLeave={() => setIsDraggingStage(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDraggingStage(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file && file.type.startsWith('image/')) {
+                handleOpenPhotoFile(file);
+              } else if (file && file.name.toLowerCase().endsWith('.cube')) {
+                handleImportLut(file);
+              }
+            }}
+            className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-black transition-colors ${
+              isDraggingStage ? 'ring-2 ring-inset ring-white/50' : ''
+            }`}
           >
-            <canvas
-              ref={canvasRef}
-              onClick={handleCanvasClick}
+            {webglError && (
+              <div className="max-w-md border border-white/25 bg-black p-6 text-center text-[14px] text-white/80">
+                {webglError}
+              </div>
+            )}
+
+            {/* Always keep canvas mounted so WebGL2 context stays initialized */}
+            <div
+              className={`relative transition-opacity duration-200 ${
+                hasImage ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
               style={{
                 width: hasImage ? displaySize.w : 1,
                 height: hasImage ? displaySize.h : 1,
               }}
-              className={`block shadow-[0_24px_80px_rgba(0,0,0,0.75)] ${
-                eyedropperActive ? 'cursor-crosshair' : 'cursor-default'
-              }`}
-            />
-
-            {/* Interactive Light Shaping pin overlay */}
-            {hasImage && editState.lightShape.enabled && !showOriginal && (
-              <div
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  setDraggingShapePin(true);
-                }}
-                title="Drag to reposition light/shadow shaping"
+            >
+              <canvas
+                ref={canvasRef}
+                onClick={handleCanvasClick}
                 style={{
-                  left: `${editState.lightShape.x * 100}%`,
-                  top: `${editState.lightShape.y * 100}%`,
+                  width: hasImage ? displaySize.w : 1,
+                  height: hasImage ? displaySize.h : 1,
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing"
-              >
-                <div className="flex h-6 w-6 items-center justify-center rounded-full border border-white/80 bg-black/50 backdrop-blur-sm">
-                  <div className="h-1.5 w-1.5 rounded-full bg-white" />
-                </div>
-              </div>
-            )}
+                className={`block ${eyedropperActive ? 'cursor-crosshair' : 'cursor-default'}`}
+              />
 
-            {/* Original / Eyedropper HUD badge */}
-            {hasImage && showOriginal && (
-              <div className="pointer-events-none absolute left-3 top-3 rounded bg-black/75 px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-white backdrop-blur">
-                Original
-              </div>
-            )}
-            {hasImage && eyedropperActive && !showOriginal && (
-              <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-white/20 bg-black/80 px-3 py-1 text-[11px] text-white backdrop-blur">
-                Click any white or neutral surface to balance color (Esc to cancel)
-              </div>
-            )}
-          </div>
-
-          {/* Empty state landing dropzone */}
-          {!hasImage && !webglError && (
-            <div className="absolute inset-0 flex items-center justify-center p-8">
-              <div
-                className={`flex w-full max-w-md flex-col items-center rounded-xl border border-dashed p-10 text-center transition-colors ${
-                  isDraggingStage
-                    ? 'border-white/50 bg-white/[0.05]'
-                    : 'border-white/15 bg-white/[0.02]'
-                }`}
-              >
-                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-white/10 bg-white/[0.04]">
-                  <ImagePlus className="h-5 w-5 text-[#d4d4d8]" />
-                </div>
-                <h1 className="text-[15px] font-medium tracking-wide text-white">
-                  Drop a photo to start editing
-                </h1>
-                <p className="mt-1.5 max-w-xs text-[12px] leading-relaxed text-[#71717a]">
-                  Real-time WebGL2 film emulation, subtractive color density, and 1-click adaptive
-                  looks. 100% local in your browser.
-                </p>
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="rounded-md bg-[#ecece8] px-4 py-2 text-[12px] font-semibold text-[#0b0b0c] transition-colors hover:bg-white"
-                  >
-                    Choose Photo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLoadSample}
-                    className="flex items-center gap-1.5 rounded-md border border-white/15 bg-white/[0.04] px-3.5 py-2 text-[12px] font-medium text-[#d4d4d8] transition-colors hover:border-white/30 hover:text-white"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Try Sample Photo
-                  </button>
-                </div>
-                <p className="mt-5 font-mono text-[10px] text-[#52525b]">
-                  Also supports Ctrl+V paste & .cube 3D LUT drop
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Subtle Toast */}
-          {toast && (
-            <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-[#18181b]/95 px-3.5 py-1.5 text-[11px] text-[#f4f4f0] shadow-xl backdrop-blur">
-              {toast}
-            </div>
-          )}
-        </main>
-
-        {/* Right Sidebar: 1-2 Click Primary Workflow + Collapsible Fine-Tune */}
-        <aside className="flex w-[340px] shrink-0 flex-col border-l border-white/[0.07] bg-[#111113]">
-          <div className="flex-1 overflow-y-auto px-4 py-4">
-            {/* CLICK 1: Adaptive Smart Looks */}
-            <section>
-              <div className="mb-2.5 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#8e8e93]">
-                  1 · Adaptive Looks
-                </span>
-                <span className="font-mono text-[9px] text-[#52525b]">AUTO-TUNED</span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                {SMART_LOOKS.map((look) => {
-                  const isActive = editState.activeLook === look.id;
-                  return (
-                    <button
-                      key={look.id}
-                      type="button"
-                      disabled={!hasImage}
-                      onClick={() => handleSelectSmartLook(look.id)}
-                      title={look.subtitle}
-                      className={`group flex items-center gap-2.5 rounded-md border px-2.5 py-2 text-left transition-all disabled:opacity-40 ${
-                        isActive
-                          ? 'border-white/50 bg-white/[0.10] text-white'
-                          : 'border-white/[0.06] bg-white/[0.02] text-[#a1a1aa] hover:border-white/20 hover:text-white'
-                      }`}
-                    >
-                      <span
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded font-mono text-[9px] font-bold text-white shadow-inner"
-                        style={{
-                          background: `linear-gradient(135deg, ${look.swatch[0]} 0%, ${look.swatch[1]} 100%)`,
-                        }}
-                      >
-                        {look.code}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate text-[11px] font-medium leading-tight">
-                          {look.name}
-                        </div>
-                        <div className="truncate text-[9px] text-[#636366] group-hover:text-[#8e8e93]">
-                          {look.adaptive ? 'Adaptive' : 'Reset'}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* CLICK 2: Master Quick Controls */}
-            <section className="mt-4 border-t border-white/[0.07] pt-3.5">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#8e8e93]">
-                  2 · Quick Adjust
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={!hasImage}
-                    onClick={handleAutoWb}
-                    title="Conservatively remove muddy color cast"
-                    className="flex items-center gap-1 rounded border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-[#a1a1aa] hover:border-white/25 hover:text-white disabled:opacity-35"
-                  >
-                    <Wand2 className="h-2.5 w-2.5" />
-                    Auto WB
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!hasImage}
-                    onClick={() => setEyedropperActive((v) => !v)}
-                    title="Click a white/neutral area on the photo"
-                    className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition-colors disabled:opacity-35 ${
-                      eyedropperActive
-                        ? 'border-white bg-white text-black'
-                        : 'border-white/10 bg-white/[0.03] text-[#a1a1aa] hover:border-white/25 hover:text-white'
-                    }`}
-                  >
-                    <Pipette className="h-2.5 w-2.5" />
-                    Pick
-                  </button>
-                </div>
-              </div>
-
-              <div className={hasImage ? '' : 'pointer-events-none opacity-40'}>
-                <Slider
-                  label="Look Strength"
-                  value={editState.lookStrength}
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  defaultValue={1}
-                  format={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(lookStrength) => setEditState((p) => ({ ...p, lookStrength }))}
-                />
-                <Slider
-                  label="Exposure"
-                  value={editState.exposure}
-                  min={-2.5}
-                  max={2.5}
-                  step={0.02}
-                  defaultValue={0}
-                  format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`}
-                  onChange={(exposure) => setEditState((p) => ({ ...p, exposure }))}
-                />
-                <Slider
-                  label="Color Density"
-                  hint="Subtractive film dye richness (not neon saturation)"
-                  value={editState.density}
-                  min={-1}
-                  max={1}
-                  step={0.01}
-                  defaultValue={0}
-                  onChange={(density) => setEditState((p) => ({ ...p, density }))}
-                />
-              </div>
-            </section>
-
-            {/* BONUS 1-CLICK: Match Reference Look */}
-            <section className="mt-4 border-t border-white/[0.07] pt-3.5">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#8e8e93]">
-                  Match Reference Look
-                </span>
-                {refStats && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (refThumbUrl) URL.revokeObjectURL(refThumbUrl);
-                      setRefThumbUrl(null);
-                      setRefName(null);
-                      setRefStats(null);
-                    }}
-                    className="text-[#636366] hover:text-white"
-                    title="Clear reference"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setIsDraggingRef(true);
-                }}
-                onDragLeave={() => setIsDraggingRef(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setIsDraggingRef(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file && file.type.startsWith('image/')) {
-                    handleReferenceFile(file);
-                  }
-                }}
-                onClick={() => refInputRef.current?.click()}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg border border-dashed p-2.5 transition-colors ${
-                  isDraggingRef
-                    ? 'border-white/50 bg-white/[0.08]'
-                    : editState.activeLook === 'reference'
-                    ? 'border-white/40 bg-white/[0.06]'
-                    : 'border-white/15 bg-white/[0.02] hover:border-white/30'
-                }`}
-              >
-                {refThumbUrl && refStats ? (
-                  <>
-                    <img
-                      src={refThumbUrl}
-                      alt="Reference"
-                      className="h-11 w-11 shrink-0 rounded object-cover"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[11px] font-medium text-white">
-                        {refName}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[9px] text-[#8e8e93]">
-                        Key {Math.round(refStats.p50 * 100)}% · Ceil{' '}
-                        {Math.round(refStats.p99 * 100)}% · Floor{' '}
-                        {Math.round(refStats.p01 * 100)}%
-                      </div>
-                      {hasImage && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (imageStats && refStats) {
-                              commitState(buildMatchReferenceState(imageStats, refStats));
-                              flashToast('Re-applied reference look');
-                            }
-                          }}
-                          className="mt-1 text-[10px] font-medium text-[#d4d4d8] underline decoration-white/30 hover:text-white"
-                        >
-                          Re-apply match
-                        </button>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex w-full items-center gap-2.5 py-0.5 text-[#8e8e93]">
-                    <Sparkles className="h-4 w-4 shrink-0 text-[#a1a1aa]" />
-                    <div className="text-[11px] leading-snug">
-                      <span className="font-medium text-[#d4d4d8]">Drop a favorite pic</span> (e.g.
-                      from <span className="font-mono text-[10px]">/edits</span>) to transfer its
-                      tone curve, ceiling & color split
-                    </div>
+              {/* Square Light Shaping Pin */}
+              {hasImage && editState.lightShape.enabled && !showOriginal && (
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    pushSnapshot(editState);
+                    setDraggingShapePin(true);
+                  }}
+                  title="Drag to reposition light shaping"
+                  style={{
+                    left: `${editState.lightShape.x * 100}%`,
+                    top: `${editState.lightShape.y * 100}%`,
+                  }}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing"
+                >
+                  <div className="flex h-8 w-8 items-center justify-center border-2 border-white bg-black/50">
+                    <div className="h-2 w-2 bg-white" />
                   </div>
-                )}
-              </div>
-            </section>
-
-            {/* Collapsible Fine-Tune Drawer */}
-            <section className="mt-4">
-              <button
-                type="button"
-                onClick={() => setFineTuneOpen((v) => !v)}
-                className="flex w-full items-center justify-between rounded-md border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-[11px] font-medium text-[#d4d4d8] transition-colors hover:border-white/20 hover:text-white"
-              >
-                <span className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#8e8e93]" />
-                  Fine-Tune Studio
-                </span>
-                {fineTuneOpen ? (
-                  <ChevronUp className="h-3.5 w-3.5 text-[#71717a]" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 text-[#71717a]" />
-                )}
-              </button>
-
-              {fineTuneOpen && (
-                <div className={`mt-2 ${hasImage ? '' : 'pointer-events-none opacity-40'}`}>
-                  <FineTunePanel
-                    state={editState}
-                    onChange={(updater) =>
-                      setEditState((prev) => ({
-                        ...updater(prev),
-                        activeLook: prev.activeLook === 'original' ? 'custom' : prev.activeLook,
-                      }))
-                    }
-                    onImportLut={handleImportLut}
-                    onClearLut={handleClearLut}
-                    lutError={lutError}
-                    recipes={recipes}
-                    onSaveRecipe={handleSaveRecipe}
-                    onApplyRecipe={handleApplyRecipe}
-                    onDeleteRecipe={handleDeleteRecipe}
-                  />
                 </div>
               )}
-            </section>
-          </div>
-        </aside>
+
+              {/* Minimal Square HUD Badges */}
+              {hasImage && showOriginal && (
+                <div className="pointer-events-none absolute top-4 left-4 border border-white bg-black px-3.5 py-1.5 font-mono text-[12px] font-semibold tracking-[0.14em] text-white uppercase">
+                  Original
+                </div>
+              )}
+
+              {hasImage && eyedropperActive && !showOriginal && (
+                <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 bg-white px-4 py-2 text-[13px] font-semibold text-black">
+                  Click any neutral surface · Esc to cancel
+                </div>
+              )}
+            </div>
+
+            {/* Minimalist Pure-Black Empty State */}
+            {!hasImage && !webglError && (
+              <div className="absolute inset-0 flex items-center justify-center bg-black p-8">
+                <div className="flex w-full max-w-[400px] flex-col items-center text-center">
+                  <div className="mb-6 flex h-16 w-16 items-center justify-center border border-white/25 bg-black">
+                    <ImagePlus className="h-7 w-7 text-white" strokeWidth={1.5} />
+                  </div>
+
+                  <h1 className="text-[22px] font-medium text-white">Open a photo</h1>
+                  <p className="mt-2.5 max-w-[300px] text-[14px] leading-relaxed text-white/50">
+                    Real-time film emulation and darkroom grading, 100% local.
+                  </p>
+
+                  <div className="mt-8 flex w-full flex-col gap-3 sm:flex-row">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex h-13 flex-1 items-center justify-center gap-2 bg-white px-5 text-[14px] font-semibold text-black transition-opacity hover:opacity-90"
+                    >
+                      <span>Choose Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLoadSample}
+                      className="flex h-13 flex-1 items-center justify-center gap-2 border border-white/30 bg-black px-5 text-[14px] font-semibold text-white transition-colors hover:border-white"
+                    >
+                      <Sparkles className="h-4 w-4" strokeWidth={1.7} />
+                      <span>Try Sample</span>
+                    </button>
+                  </div>
+
+                  <div className="mt-7 flex items-center gap-3 text-[12px] text-white/35">
+                    <span>Drop image</span>
+                    <span>·</span>
+                    <span>Paste ⌘V</span>
+                    <span>·</span>
+                    <span>.CUBE</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Crisp Pure-Black Square Toast */}
+            {toast && (
+              <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 border border-white/30 bg-black px-4 py-2 text-[13px] font-medium text-white">
+                {toast}
+              </div>
+            )}
+          </main>
+        </div>
+
+        {/* Right Full-Height Vertical VSCO Studio Panel */}
+        {hasImage && (
+          <StudioDock
+            state={editState}
+            focus={focus}
+            onFocusChange={handleFocusChange}
+            onStateChange={setEditState}
+            onScrubberStart={handleScrubberStart}
+            onSelectLook={handleSelectSmartLook}
+            onSelectFilmStock={handleSelectFilmStock}
+            onAutoWb={handleAutoWb}
+            eyedropperActive={eyedropperActive}
+            onToggleEyedropper={() => setEyedropperActive((v) => !v)}
+            onImportLut={handleImportLut}
+            onClearLut={handleClearLut}
+            lutError={lutError}
+            refThumbUrl={refThumbUrl}
+            refName={refName}
+            refStats={refStats}
+            onPickReference={() => refInputRef.current?.click()}
+            onDropReference={handleReferenceFile}
+            onReapplyReference={handleReapplyReference}
+            onClearReference={handleClearReference}
+            recipes={recipes}
+            selectedRecipeIdx={selectedRecipeIdx}
+            onSelectRecipeIdx={setSelectedRecipeIdx}
+            onSaveRecipe={handleSaveRecipe}
+            onApplyRecipe={handleApplyRecipe}
+            onDeleteRecipe={handleDeleteRecipe}
+          />
+        )}
       </div>
     </div>
   );

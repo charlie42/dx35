@@ -1,4 +1,4 @@
-# EMULSION — Film & Editorial Photo Editor Architecture & Roadmap
+# DX35 — Film & Editorial Photo Editor Architecture & Roadmap
 
 A fast, minimalist, VSCO-inspired photo editor built around real datasheet film color science, subtractive color density, and **1–2 click adaptive grading**—built first as a client-side WebGL2 web app for rapid visual tuning, and designed to port cleanly into a native desktop app via **Tauri**.
 
