@@ -5,7 +5,7 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function srgbToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
 
 function linearSrgbToOklab(r: number, g: number, b: number): [number, number, number] {
@@ -55,7 +55,9 @@ function percentileFromSorted(sorted: Float32Array, p: number): number {
 /**
  * Fast client-side tonal, color-cast, OKLab, and hue-distribution analysis.
  */
-export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | ImageBitmap): ImageStats {
+export function analyzeImage(
+  source: HTMLImageElement | HTMLCanvasElement | ImageBitmap
+): ImageStats {
   const srcW = source.width;
   const srcH = source.height;
   const maxDim = 220;
@@ -79,9 +81,6 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
   let okLSum = 0;
   let okASum = 0;
   let okBSum = 0;
-  const okL = new Float32Array(count);
-  const okA = new Float32Array(count);
-  const okB = new Float32Array(count);
 
   // Neutral-candidate accumulators (specular & low-sat mid/high pixels)
   let neuR = 0;
@@ -116,9 +115,6 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
     const linG = srgbToLinear(g);
     const linB = srgbToLinear(b);
     const [L, A, B] = linearSrgbToOklab(linR, linG, linB);
-    okL[i] = L;
-    okA[i] = A;
-    okB[i] = B;
     okLSum += L;
     okASum += A;
     okBSum += B;
@@ -143,9 +139,7 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
 
   const p01 = percentileFromSorted(sortedLums, 0.01);
   const p05 = percentileFromSorted(sortedLums, 0.05);
-  const p25 = percentileFromSorted(sortedLums, 0.25);
-  const p50 = percentileFromSorted(sortedLums, 0.50);
-  const p75 = percentileFromSorted(sortedLums, 0.75);
+  const p50 = percentileFromSorted(sortedLums, 0.5);
   const p95 = percentileFromSorted(sortedLums, 0.95);
   const p99 = percentileFromSorted(sortedLums, 0.99);
 
@@ -153,8 +147,14 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
   const shThresh = percentileFromSorted(sortedLums, 0.18);
   const hiThresh = percentileFromSorted(sortedLums, 0.82);
 
-  let shR = 0, shG = 0, shB = 0, shN = 0;
-  let hiR = 0, hiG = 0, hiB = 0, hiN = 0;
+  let shR = 0,
+    shG = 0,
+    shB = 0,
+    shN = 0;
+  let hiR = 0,
+    hiG = 0,
+    hiB = 0,
+    hiN = 0;
 
   for (let i = 0; i < count; i++) {
     const lum = lums[i];
@@ -199,16 +199,10 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
     neutralCastTint = clamp(-Math.log2(gN / Math.sqrt(rN * bN)) / 0.4, -0.6, 0.6);
   }
 
-  // OKLab stats
+  // OKLab mean
   const meanL = okLSum / count;
   const meanA = okASum / count;
   const meanB = okBSum / count;
-  let varL = 0, varA = 0, varB = 0;
-  for (let i = 0; i < count; i++) {
-    varL += (okL[i] - meanL) ** 2;
-    varA += (okA[i] - meanA) ** 2;
-    varB += (okB[i] - meanB) ** 2;
-  }
 
   // Normalize hue energy
   let maxHue = 1e-4;
@@ -230,9 +224,7 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
     height: srcH,
     p01,
     p05,
-    p25,
     p50,
-    p75,
     p95,
     p99,
     meanSat: satSum / count,
@@ -242,7 +234,6 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
     neutralCastTemp,
     neutralCastTint,
     oklabMean: [meanL, meanA, meanB],
-    oklabStd: [Math.sqrt(varL / count), Math.sqrt(varA / count), Math.sqrt(varB / count)],
     hdrFlatness,
     hueEnergy,
   };
@@ -252,7 +243,11 @@ export function analyzeImage(source: HTMLImageElement | HTMLCanvasElement | Imag
  * Computes exact (temperature, tint) parameters to neutralize a clicked sRGB patch.
  * Exact closed-form inverse of applyWhiteBalance() in webglEngine.ts.
  */
-export function computeWbFromSrgbPatch(r255: number, g255: number, b255: number): {
+export function computeWbFromSrgbPatch(
+  r255: number,
+  g255: number,
+  b255: number
+): {
   temperature: number;
   tint: number;
 } {
@@ -285,7 +280,9 @@ export function sampleSourcePatch(
   const sh = Math.min(7, source.height - py);
   ctx.drawImage(source, px, py, sw, sh, 0, 0, 7, 7);
   const data = ctx.getImageData(0, 0, 7, 7).data;
-  let r = 0, g = 0, b = 0;
+  let r = 0,
+    g = 0,
+    b = 0;
   const n = 49;
   for (let i = 0; i < data.length; i += 4) {
     r += data[i];

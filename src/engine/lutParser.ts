@@ -18,7 +18,7 @@ export function parseCubeLut(text: string, fallbackName = 'Custom LUT'): Lut3D {
 
     if (line.startsWith('TITLE')) {
       const match = line.match(/TITLE\s+"?([^"]+)"?/i);
-      if (match && match[1]) title = match[1].trim();
+      if (match?.[1]) title = match[1].trim();
       continue;
     }
 
@@ -65,21 +65,19 @@ export function parseCubeLut(text: string, fallbackName = 'Custom LUT'): Lut3D {
 
   const expected = size * size * size * 3;
   if (values.length < expected) {
-    throw new Error(`Expected ${expected / 3} RGB entries for ${size}³ LUT, got ${values.length / 3}.`);
+    throw new Error(
+      `Expected ${expected / 3} RGB entries for ${size}³ LUT, got ${values.length / 3}.`
+    );
   }
 
+  // Store raw float LUT entries and preserve input DOMAIN_MIN / DOMAIN_MAX
+  // (per Adobe .cube spec, domain bounds map input coordinates, not output values).
   const data = new Float32Array(expected);
-  const scaleR = domainMax[0] - domainMin[0] || 1;
-  const scaleG = domainMax[1] - domainMin[1] || 1;
-  const scaleB = domainMax[2] - domainMin[2] || 1;
-
-  for (let i = 0; i < expected; i += 3) {
-    data[i] = Math.min(1, Math.max(0, (values[i] - domainMin[0]) / scaleR));
-    data[i + 1] = Math.min(1, Math.max(0, (values[i + 1] - domainMin[1]) / scaleG));
-    data[i + 2] = Math.min(1, Math.max(0, (values[i + 2] - domainMin[2]) / scaleB));
+  for (let i = 0; i < expected; i++) {
+    data[i] = values[i];
   }
 
-  return { name: title, size, data };
+  return { name: title, size, data, domainMin, domainMax };
 }
 
 /**
@@ -97,12 +95,16 @@ export async function parseHaldClutPng(file: File): Promise<Lut3D> {
     });
 
     if (img.width !== img.height) {
-      throw new Error('HaldCLUT PNG must be square (e.g. 512×512 for Level 8 or 1728×1728 for Level 12).');
+      throw new Error(
+        'HaldCLUT PNG must be square (e.g. 512×512 for Level 8 or 1728×1728 for Level 12).'
+      );
     }
 
     const level = Math.round(Math.cbrt(img.width));
     if (level * level * level !== img.width || level < 4 || level > 16) {
-      throw new Error(`Unsupported HaldCLUT dimensions ${img.width}×${img.height}. Expected L³×L³ (e.g. 512×512).`);
+      throw new Error(
+        `Unsupported HaldCLUT dimensions ${img.width}×${img.height}. Expected L³×L³ (e.g. 512×512).`
+      );
     }
 
     const cubeSize = level * level; // e.g., level 8 -> 64^3
@@ -113,22 +115,60 @@ export async function parseHaldClutPng(file: File): Promise<Lut3D> {
     ctx.drawImage(img, 0, 0);
     const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
 
-    // Downsample >64^3 (e.g. 144^3) to 64^3 so WebGL2 3D texture stays light & fast
+    // Downsample >64^3 (e.g. 144^3) to 64^3 with smooth trilinear interpolation
     const outSize = Math.min(cubeSize, 64);
     const data = new Float32Array(outSize * outSize * outSize * 3);
+    const strideB = cubeSize * cubeSize;
+
+    const sampleChannel = (rIdx: number, gIdx: number, bIdx: number, ch: number): number =>
+      pixels[(bIdx * strideB + gIdx * cubeSize + rIdx) * 4 + ch] / 255;
 
     for (let b = 0; b < outSize; b++) {
-      const sb = Math.round((b / (outSize - 1)) * (cubeSize - 1));
+      const fb = (b / (outSize - 1)) * (cubeSize - 1);
+      const b0 = Math.floor(fb);
+      const b1 = Math.min(cubeSize - 1, b0 + 1);
+      const tb = fb - b0;
+
       for (let g = 0; g < outSize; g++) {
-        const sg = Math.round((g / (outSize - 1)) * (cubeSize - 1));
+        const fg = (g / (outSize - 1)) * (cubeSize - 1);
+        const g0 = Math.floor(fg);
+        const g1 = Math.min(cubeSize - 1, g0 + 1);
+        const tg = fg - g0;
+
         for (let r = 0; r < outSize; r++) {
-          const sr = Math.round((r / (outSize - 1)) * (cubeSize - 1));
-          // HaldCLUT linear index: R fastest, then G, then B slowest
-          const srcIdx = (sb * cubeSize * cubeSize + sg * cubeSize + sr) * 4;
+          const fr = (r / (outSize - 1)) * (cubeSize - 1);
+          const r0 = Math.floor(fr);
+          const r1 = Math.min(cubeSize - 1, r0 + 1);
+          const tr = fr - r0;
+
           const dstIdx = (b * outSize * outSize + g * outSize + r) * 3;
-          data[dstIdx] = pixels[srcIdx] / 255;
-          data[dstIdx + 1] = pixels[srcIdx + 1] / 255;
-          data[dstIdx + 2] = pixels[srcIdx + 2] / 255;
+          if (outSize === cubeSize) {
+            const srcIdx = (b * strideB + g * cubeSize + r) * 4;
+            data[dstIdx] = pixels[srcIdx] / 255;
+            data[dstIdx + 1] = pixels[srcIdx + 1] / 255;
+            data[dstIdx + 2] = pixels[srcIdx + 2] / 255;
+          } else {
+            for (let ch = 0; ch < 3; ch++) {
+              const c000 = sampleChannel(r0, g0, b0, ch);
+              const c100 = sampleChannel(r1, g0, b0, ch);
+              const c010 = sampleChannel(r0, g1, b0, ch);
+              const c110 = sampleChannel(r1, g1, b0, ch);
+              const c001 = sampleChannel(r0, g0, b1, ch);
+              const c101 = sampleChannel(r1, g0, b1, ch);
+              const c011 = sampleChannel(r0, g1, b1, ch);
+              const c111 = sampleChannel(r1, g1, b1, ch);
+
+              const c00 = c000 + (c100 - c000) * tr;
+              const c10 = c010 + (c110 - c010) * tr;
+              const c01 = c001 + (c101 - c001) * tr;
+              const c11 = c011 + (c111 - c011) * tr;
+
+              const c0 = c00 + (c10 - c00) * tg;
+              const c1 = c01 + (c11 - c01) * tg;
+
+              data[dstIdx + ch] = c0 + (c1 - c0) * tb;
+            }
+          }
         }
       }
     }
@@ -159,14 +199,19 @@ export function loadBakedFilmLut(stockId: string): Promise<Lut3D> {
     const size = 33;
     const expected = size * size * size * 3;
     if (buf.length !== expected) {
-      throw new Error(`Invalid baked LUT size for ${stockId}: got ${buf.length}, expected ${expected}`);
+      throw new Error(
+        `Invalid baked LUT size for ${stockId}: got ${buf.length}, expected ${expected}`
+      );
     }
     const data = new Float32Array(expected);
     for (let i = 0; i < expected; i++) {
       data[i] = buf[i] / 255;
     }
     return { name: stockId, size, data };
-  })();
+  })().catch((err) => {
+    bakedLutCache.delete(stockId);
+    throw err;
+  });
 
   bakedLutCache.set(stockId, promise);
   return promise;

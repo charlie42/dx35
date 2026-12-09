@@ -17,7 +17,7 @@ Modern smartphone cameras flatten photos via HDR shadow-lifting, high median bri
 4. **3-Way Split Tone & Palette Restraint**
    - Cool slate/cyan shadows paired with warm cream/gold highlights, plus selective per-hue density and restraint of noisy secondary hues.
 5. **Exact `/restore` `dim` Treatment (`DM · Restore Dim`)**
-   - Bit-accurate port of `/home/charlie/repos/Upscaler`'s `dim` pipeline: grey-anchor white balance (`0.5` strength at 200px probe), polychromy-gated desaturation (`t = 0.55`, 60° hue window), 3-pass chroma ceiling (`capC = 18`), and `×0.80` dim.
+   - Client-side port of the `/restore` `dim` pipeline: grey-anchor white balance (`0.5` strength at 200px probe), polychromy-gated desaturation (`t = 0.55`, 60° hue window), chroma ceiling (`capC = 18`), and `×0.80` dim.
 
 ---
 
@@ -31,17 +31,18 @@ Modern smartphone cameras flatten photos via HDR shadow-lifting, high median bri
   - CineStill 800T (Kodak Vision3 500T printed on Endura + red-orange halation)
   - Kodak Kodachrome 64 & Fujichrome Provia 100F (direct positive slide transmittance)
 - **Black & White (digitized official manufacturer H&D & spectral sensitivity datasheets printed on silver-gelatin paper):**
-  - **Fomapan 400 Action** (official Foma Bohemia PDF datasheet: Microphen Curve 2 `γ ≈ 0.70`, `RMS = 17.5`, red-peaked spectral response `R=0.444, G=0.327, B=0.229`, soft monochrome silver halation)
+  - **Fomapan 400 Action** (official Foma Bohemia PDF datasheet: Microphen Curve 2 `γ ≈ 0.70`, `RMS = 17.5`, red-peaked spectral response `R=0.416, G=0.376, B=0.208`, soft monochrome silver halation)
   - **Kodak Tri-X 400** (Kodak F-4017 curve, `RMS = 17`)
   - **Ilford HP5+** (wide-latitude curve, `RMS = 16`)
   - **Delta 3200+ / Pushed 3200+** (elevated pushed base fog, steep pushed midtones, popcorn silver grain clumps, Provoke/Daido Moriyama look)
 - **Custom LUT Import:** Supports both `.cube` 3D LUTs and square RawTherapee **HaldCLUT `.png`** files.
 
 ### Real-Time Physical Optics & Grain (`src/engine/webglEngine.ts`)
-- **Cellular Poisson Silver-Halide / C-41 Dye-Cloud Grain:** Two populations of jittered, slightly anisotropic overlapping crystals using Beer–Lambert multiplicative transmission (crisp opaque pebbles for B&W; softer, larger blue/yellow clouds for C-41 color), anchored to 35mm frame dimensions so preview matches full-res export 1:1.
+- **3-Population Poisson Silver-Halide / C-41 Dye-Cloud Grain:** Three irrationally rotated populations (`0°`, `+37°`, `-23°`) of jittered, anisotropic overlapping crystals using analytically zero-mean Beer–Lambert optical density (crisp opaque pebbles for B&W; softer, larger blue/yellow dye clouds for C-41 color; physically distinct negative vs. slide tonal envelopes), anchored to 35mm frame dimensions so preview matches full-res export 1:1.
 - **Grain-Scale Stochastic Edge Breakup:** Samples source pixels near each crystal's jittered center so sharp digital lines fracture organically into silver-grain boundaries on high-ISO pushed stocks.
-- **Gelatin MTF Micro-Diffusion & Optical Halation:** Subtle narrow-radius emulsion diffusion before grain + separable multi-pass halation (red-orange scatter on color stocks; luminous silver glow on B&W stocks).
-- **1–2 Click Adaptive Workflow:** Image histogram/OKLab analyzer, 12 Adaptive Smart Looks, 1-click **WB Eyedropper** + Conservative Auto WB, **Match Reference** OKLab tone/color transfer, draggable **Light Shaping** gradients, saved **Recipes**, and full-res JPEG/PNG export.
+- **Per-Channel Optical Emulsion MTF & Dual-Scale HDR Halation:** Resolution-invariant per-layer gelatin PSF (distinct R/G/B scatter radii) paired with aspect-preserving dual-scale `RGBA16F` HDR halation (tight warm inner scatter + wide outer film-base reflection halo; pure crimson-red on CineStill 800T, silver glow on B&W stocks).
+- **Chemical DIR Couplers & Mackie Edge Adjacency:** Flare-limited log-exposure DIR coupler inter-image inhibition for deeper, cleaner analog primaries plus zero-DC-offset Mackie/Eberhard midtone micro-acutance.
+- **Pure-Black 2-Tab VSCO Workflow:** Image histogram/OKLab analyzer, 12 35mm Film Stocks + 6 Editorial Adaptive Looks (`Presets` · `Adjust`), 1-click **WB Eyedropper** + Conservative Auto WB, **Match Reference** OKLab tone/color delta transfer, draggable **Light Shaping** gradients, saved **Recipes**, inline keyboard shortcuts (`Hold Alt/Option` or `?`), and full-res JPEG/PNG export.
 
 ---
 
@@ -55,7 +56,6 @@ Because the React/TypeScript UI and WebGL2 shader engine are decoupled from file
    - Biggest realism jump (85% → 95%+): decode CR2/CR3/NEF/ARW/DNG/ProRAW directly into 16-bit linear `RGBA16F` textures—completely bypassing smartphone HDR shadow-lifting, baked sharpening, and 8-bit highlight clipping.
 3. **Exact Newson–Delon–Gousseau Physical Silver-Halide Grain (Rust / WebGPU)**
    - Keep WebGL2 cellular grain for 60fps interactive preview, and run exact multi-threaded Monte Carlo Poisson silver-halide grain synthesis in Rust on export (and high-res desktop preview) so every density stop is physically exact without needing scanned PNG overlays.
-4. **Next-Level Color Science & Optics (Optional Phase 3)**
-   - Chemical **DIR coupler** inter-image inhibition (adjacent dye layers inhibiting each other at edges and high chroma).
-   - Per-channel optical emulsion PSF (distinct red/green/blue scatter radii) + subtle vintage lens aberrations (lateral CA, veiling glare).
+4. **Next-Level Lens Optics & Color Management (Optional Phase 3)**
+   - Vintage lens aberrations (subtle lateral chromatic aberration, field curvature, and veiling glare).
    - Real scanner emulation profiles (Frontier SP-3000 / Noritsu HS-1800) and Display P3 / ICC color-managed export.

@@ -59,7 +59,7 @@ export function createSampleTestPhoto(): HTMLCanvasElement {
   ctx.fill();
 
   // Terracotta pot
-  const potGrad = ctx.createLinearGradient(w * 0.30, 0, w * 0.46, 0);
+  const potGrad = ctx.createLinearGradient(w * 0.3, 0, w * 0.46, 0);
   potGrad.addColorStop(0, '#d8764a');
   potGrad.addColorStop(0.55, '#bd5c34');
   potGrad.addColorStop(1, '#7a3c26');
@@ -76,7 +76,7 @@ export function createSampleTestPhoto(): HTMLCanvasElement {
   const leaves = [
     [0.37, 0.46, -0.5, 58, 18],
     [0.41, 0.44, 0.4, 62, 19],
-    [0.35, 0.40, -0.9, 52, 16],
+    [0.35, 0.4, -0.9, 52, 16],
     [0.43, 0.39, 0.85, 54, 16],
     [0.38, 0.36, -0.1, 60, 18],
     [0.32, 0.48, -1.2, 48, 15],
@@ -102,13 +102,13 @@ export function createSampleTestPhoto(): HTMLCanvasElement {
   ctx.fillRect(w * 0.585, h * 0.47, w * 0.048, h * 0.22);
 
   // Specular sun glint on metal trim
-  const glint = ctx.createRadialGradient(w * 0.60, h * 0.48, 2, w * 0.60, h * 0.48, 36);
+  const glint = ctx.createRadialGradient(w * 0.6, h * 0.48, 2, w * 0.6, h * 0.48, 36);
   glint.addColorStop(0, 'rgba(255,255,255,1.0)');
   glint.addColorStop(0.4, 'rgba(255,248,232,0.75)');
   glint.addColorStop(1, 'rgba(255,248,232,0)');
   ctx.fillStyle = glint;
   ctx.beginPath();
-  ctx.arc(w * 0.60, h * 0.48, 36, 0, Math.PI * 2);
+  ctx.arc(w * 0.6, h * 0.48, 36, 0, Math.PI * 2);
   ctx.fill();
 
   // Diagonal architectural shadow across foreground (lifted like phone HDR so anti-HDR shines!)

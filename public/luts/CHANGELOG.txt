@@ -1,0 +1,31 @@
+CHANGELOG for public/luts/
+==========================
+
+Derived from spektrafilm by Andrea Volpato
+https://github.com/andreavolpato/spektrafilm
+Licensed CC BY-SA 4.0
+Modified by DX35 contributors.
+
+Modifications from upstream spektrafilm profiles:
+- Baked the following color negative and reversal slide profiles from upstream
+  spektrafilm 81-wavelength spectral datasheets into compact 33x33x33 RGB8
+  binary 3D LUTs using `scripts/bake_film_luts.py` for real-time WebGL2
+  TEXTURE_3D sampling:
+    * portra400.bin      (Kodak Portra 400 printed on Kodak Portra Endura)
+    * portra160.bin      (Kodak Portra 160 printed on Kodak Portra Endura)
+    * gold200.bin        (Kodak Gold 200 printed on Kodak Endura Premier)
+    * superia400.bin     (Fujifilm Superia X-Tra 400 on Crystal Archive Type II)
+    * pro400h.bin        (Fujifilm Pro 400H on Crystal Archive Type II)
+    * cinestill800t.bin  (Kodak Vision3 500T printed on Kodak Endura Premier)
+    * kodachrome64.bin   (Kodak Kodachrome 64 direct positive slide)
+    * provia100f.bin     (Fujichrome Provia 100F direct positive slide)
+
+Additional monochrome LUTs generated in DX35 (from official manufacturer H&D
+and spectral sensitivity datasheets via `scripts/bake_film_luts.py`):
+    * fomapan400.bin     (Fomapan 400 Action)
+    * trix400.bin        (Kodak Tri-X 400)
+    * hp5.bin            (Ilford HP5+)
+    * delta3200.bin      (Delta 3200+ pushed curve)
+
+See SPEKTRAFILM_LICENSE.txt (unmodified) in this directory for the full
+CC BY-SA 4.0 license and preamble.

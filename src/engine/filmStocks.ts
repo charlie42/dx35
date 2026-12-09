@@ -4,19 +4,29 @@ export interface FilmStockProfile {
   id: FilmStockId;
   code: string;
   name: string;
-  category: 'Color Negative' | 'Slide' | 'Cinema' | 'B&W' | 'Clean';
-  dataSource: string;
   description: string;
-  accent: string;
 
   // Whether a baked 33^3 datasheet LUT exists at /luts/<id>.bin
   hasBakedLut: boolean;
 
-  // Natural halation intensity for this stock
+  // Positive slide transparency vs negative film (changes grain & shadow/highlight distribution)
+  isSlide: boolean;
+
+  // Natural halation intensity & spectral scatter tint (R, G, B linear weights)
   baseHalation: number;
-  // Calibrated RMS-based grain amount & crystal clumpiness (0 = smooth fine, 1 = crisp cubic silver)
+  halationTint: [number, number, number];
+
+  // Calibrated RMS-based grain amount, natural 35mm crystal scale & clumpiness
   baseGrain: number;
+  baseGrainSize: number;
   grainClump: number;
+
+  // Optical gelatin MTF softness (0 = razor digital, 1 = thick vintage emulsion scatter)
+  mtfSoftness: number;
+
+  // Chemical DIR coupler inter-image inhibition strength (color negative/slide purity & micro-acutance)
+  dirStrength: number;
+
   // Monochrome flag + datasheet-integrated spectral weights (used for halation & grain coupling)
   isBW: boolean;
   bwWeights: [number, number, number];
@@ -27,14 +37,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'none',
     code: 'RAW',
     name: 'Neutral',
-    category: 'Clean',
-    dataSource: 'Linear sRGB',
     description: 'Clean linear base with no film stock emulation',
-    accent: '#a1a1aa',
     hasBakedLut: false,
+    isSlide: false,
     baseHalation: 0.0,
+    halationTint: [1.0, 0.28, 0.05],
     baseGrain: 0.0,
-    grainClump: 0.30,
+    baseGrainSize: 1.0,
+    grainClump: 0.3,
+    mtfSoftness: 0.0,
+    dirStrength: 0.0,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -42,14 +54,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'portra400',
     code: 'KP4',
     name: 'Portra 400',
-    category: 'Color Negative',
-    dataSource: 'Kodak E-4050 + Portra Endura (spektrafilm)',
     description: 'Real spectral Kodak Portra 400 printed on Portra Endura RA-4 paper',
-    accent: '#d99b66',
     hasBakedLut: true,
-    baseHalation: 0.06,
-    baseGrain: 0.18,
-    grainClump: 0.28,
+    isSlide: false,
+    baseHalation: 0.1,
+    halationTint: [1.0, 0.3, 0.06],
+    baseGrain: 0.24,
+    baseGrainSize: 1.02,
+    grainClump: 0.3,
+    mtfSoftness: 0.24,
+    dirStrength: 0.38,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -57,14 +71,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'portra160',
     code: 'KP1',
     name: 'Portra 160',
-    category: 'Color Negative',
-    dataSource: 'Kodak E-4051 + Portra Endura (spektrafilm)',
     description: 'Fine-grain Portra 160 printed on Portra Endura — airy editorial latitude',
-    accent: '#e2b890',
     hasBakedLut: true,
-    baseHalation: 0.03,
-    baseGrain: 0.11,
+    isSlide: false,
+    baseHalation: 0.05,
+    halationTint: [1.0, 0.32, 0.07],
+    baseGrain: 0.15,
+    baseGrainSize: 0.82,
     grainClump: 0.18,
+    mtfSoftness: 0.16,
+    dirStrength: 0.32,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -72,14 +88,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'gold200',
     code: 'KG2',
     name: 'Gold 200',
-    category: 'Color Negative',
-    dataSource: 'Kodak E-7022 + Endura Premier (spektrafilm)',
     description: 'Classic Kodak Gold 200 printed on Endura Premier — rich warm highlights',
-    accent: '#e3b23c',
     hasBakedLut: true,
-    baseHalation: 0.08,
-    baseGrain: 0.24,
-    grainClump: 0.40,
+    isSlide: false,
+    baseHalation: 0.12,
+    halationTint: [1.0, 0.34, 0.05],
+    baseGrain: 0.3,
+    baseGrainSize: 1.12,
+    grainClump: 0.44,
+    mtfSoftness: 0.3,
+    dirStrength: 0.42,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -87,14 +105,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'kodachrome64',
     code: 'K64',
     name: 'Kodachrome 64',
-    category: 'Slide',
-    dataSource: 'Kodak E-55 K-14 Slide (spektrafilm)',
     description: 'Digitized Kodachrome 64 positive transparency dyes & archival warmth',
-    accent: '#c94a38',
     hasBakedLut: true,
-    baseHalation: 0.04,
-    baseGrain: 0.15,
-    grainClump: 0.22,
+    isSlide: true,
+    baseHalation: 0.06,
+    halationTint: [1.0, 0.24, 0.04],
+    baseGrain: 0.18,
+    baseGrainSize: 0.86,
+    grainClump: 0.24,
+    mtfSoftness: 0.14,
+    dirStrength: 0.48,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -102,14 +122,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'superia400',
     code: 'FS4',
     name: 'Superia 400',
-    category: 'Color Negative',
-    dataSource: 'Fujifilm X-Tra 400 + Crystal Archive (spektrafilm)',
     description: 'Real Fujifilm Superia X-Tra 400 printed on Crystal Archive RA-4 paper',
-    accent: '#46a370',
     hasBakedLut: true,
-    baseHalation: 0.05,
-    baseGrain: 0.23,
-    grainClump: 0.38,
+    isSlide: false,
+    baseHalation: 0.08,
+    halationTint: [1.0, 0.26, 0.05],
+    baseGrain: 0.28,
+    baseGrainSize: 1.08,
+    grainClump: 0.4,
+    mtfSoftness: 0.26,
+    dirStrength: 0.36,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -117,14 +139,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'pro400h',
     code: 'F4H',
     name: 'Pro 400H',
-    category: 'Color Negative',
-    dataSource: 'Fujifilm Pro 400H + Crystal Archive (spektrafilm)',
     description: 'Beloved Fuji Pro 400H 4th-cyan-layer pastel greens & soft editorial tones',
-    accent: '#68b39a',
     hasBakedLut: true,
-    baseHalation: 0.04,
-    baseGrain: 0.19,
+    isSlide: false,
+    baseHalation: 0.07,
+    halationTint: [1.0, 0.3, 0.07],
+    baseGrain: 0.22,
+    baseGrainSize: 0.96,
     grainClump: 0.28,
+    mtfSoftness: 0.22,
+    dirStrength: 0.34,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -132,14 +156,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'provia100f',
     code: 'FP1',
     name: 'Provia 100F',
-    category: 'Slide',
-    dataSource: 'Fujifilm RDP III Slide (spektrafilm)',
     description: 'Razor-clean Fujichrome Provia 100F daylight transparency slide film',
-    accent: '#4e8cd4',
     hasBakedLut: true,
-    baseHalation: 0.02,
-    baseGrain: 0.10,
+    isSlide: true,
+    baseHalation: 0.03,
+    halationTint: [1.0, 0.28, 0.06],
+    baseGrain: 0.13,
+    baseGrainSize: 0.76,
     grainClump: 0.16,
+    mtfSoftness: 0.1,
+    dirStrength: 0.4,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -147,14 +173,16 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'cinestill800t',
     code: 'CS8',
     name: 'CineStill 800T',
-    category: 'Cinema',
-    dataSource: 'Kodak Vision3 500T + Endura (spektrafilm)',
     description: 'Vision3 500T tungsten cinema stock with iconic remjet-removed red halation',
-    accent: '#d9534f',
     hasBakedLut: true,
-    baseHalation: 0.52,
-    baseGrain: 0.30,
-    grainClump: 0.48,
+    isSlide: false,
+    baseHalation: 0.62,
+    halationTint: [1.0, 0.19, 0.02],
+    baseGrain: 0.34,
+    baseGrainSize: 1.18,
+    grainClump: 0.5,
+    mtfSoftness: 0.32,
+    dirStrength: 0.44,
     isBW: false,
     bwWeights: [0.3, 0.59, 0.11],
   },
@@ -162,62 +190,112 @@ export const FILM_STOCKS: Record<FilmStockId, FilmStockProfile> = {
     id: 'fomapan400',
     code: 'F40',
     name: 'Fomapan 400',
-    category: 'B&W',
-    dataSource: 'Foma Bohemia Official Datasheet (Microphen Curve 2, RMS 17.5)',
-    description: 'Digitized Fomapan 400 Action H&D & spectral sensitivity (44% red-peak), crisp RMS 17.5 grain & silver glow',
-    accent: '#c4c4b8',
+    description:
+      'Digitized Fomapan 400 Action H&D & spectral sensitivity (42% red-peak), crisp RMS 17.5 grain & silver glow',
     hasBakedLut: true,
-    baseHalation: 0.22,
-    baseGrain: 0.44,
-    grainClump: 0.72,
+    isSlide: false,
+    baseHalation: 0.28,
+    halationTint: [1.0, 0.99, 0.96],
+    baseGrain: 0.48,
+    baseGrainSize: 1.26,
+    grainClump: 0.74,
+    mtfSoftness: 0.42,
+    dirStrength: 0.0,
     isBW: true,
-    bwWeights: [0.444, 0.327, 0.229],
+    bwWeights: [0.416, 0.376, 0.208],
   },
   trix400: {
     id: 'trix400',
     code: 'TX4',
     name: 'Tri-X 400',
-    category: 'B&W',
-    dataSource: 'Kodak F-4017 Datasheet (RMS 17)',
     description: 'Classic Kodak Tri-X 400 panchromatic curve with crisp photojournalist grain',
-    accent: '#d4d4d8',
     hasBakedLut: true,
-    baseHalation: 0.05,
-    baseGrain: 0.40,
-    grainClump: 0.62,
+    isSlide: false,
+    baseHalation: 0.08,
+    halationTint: [1.0, 0.995, 0.98],
+    baseGrain: 0.44,
+    baseGrainSize: 1.18,
+    grainClump: 0.64,
+    mtfSoftness: 0.28,
+    dirStrength: 0.0,
     isBW: true,
-    bwWeights: [0.293, 0.364, 0.343],
+    bwWeights: [0.276, 0.407, 0.317],
   },
   hp5: {
     id: 'hp5',
     code: 'HP5',
     name: 'Ilford HP5+',
-    category: 'B&W',
-    dataSource: 'Ilford HP5 Plus Datasheet (RMS 16)',
     description: 'Wide-latitude Ilford HP5+ with open shadows and smooth silver gray midtones',
-    accent: '#a1a1aa',
     hasBakedLut: true,
-    baseHalation: 0.03,
-    baseGrain: 0.34,
-    grainClump: 0.46,
+    isSlide: false,
+    baseHalation: 0.05,
+    halationTint: [1.0, 0.995, 0.985],
+    baseGrain: 0.36,
+    baseGrainSize: 1.1,
+    grainClump: 0.48,
+    mtfSoftness: 0.24,
+    dirStrength: 0.0,
     isBW: true,
-    bwWeights: [0.259, 0.370, 0.371],
+    bwWeights: [0.244, 0.414, 0.342],
   },
   delta3200: {
     id: 'delta3200',
     code: 'P32',
     name: 'Delta 3200+',
-    category: 'B&W',
-    dataSource: 'Ilford Delta 3200 / Pushed 6400 Curve (High-ISO Popcorn Grain)',
-    description: 'Ultra-high-ISO pushed B&W — gigantic crunchy silver clumps, gritty contrast & Provoke-era glow',
-    accent: '#9ca3af',
+    description:
+      'Ultra-high-ISO pushed B&W — gigantic crunchy silver clumps, gritty contrast & Provoke-era glow',
     hasBakedLut: true,
-    baseHalation: 0.24,
-    baseGrain: 0.88,
-    grainClump: 1.0,
+    isSlide: false,
+    baseHalation: 0.32,
+    halationTint: [1.0, 0.985, 0.95],
+    baseGrain: 0.68,
+    baseGrainSize: 1.55,
+    grainClump: 0.88,
+    mtfSoftness: 0.44,
+    dirStrength: 0.0,
     isBW: true,
-    bwWeights: [0.293, 0.361, 0.346],
+    bwWeights: [0.276, 0.405, 0.319],
   },
 };
 
 export const FILM_STOCK_LIST: FilmStockProfile[] = Object.values(FILM_STOCKS);
+
+export interface FilmStockPhysicsDefaults {
+  grain: number;
+  grainSize: number;
+  grainClump: number;
+  halation: number;
+  emulsionSoftness: number;
+  colorPurity: number;
+}
+
+/**
+ * Returns the Adjust-slider defaults representing a film stock's native physical optics & grain.
+ * Writing these directly into EditState makes stock grain/halation/softness/purity visible
+ * and individually tweakable (including down to 0) inside the Adjust tab.
+ */
+export function getFilmStockPhysicsDefaults(
+  stockId: FilmStockId,
+  scale = 1
+): FilmStockPhysicsDefaults {
+  const stock = FILM_STOCKS[stockId];
+  if (stockId === 'none' || scale <= 0) {
+    return {
+      grain: 0,
+      grainSize: 1.0,
+      grainClump: 0.3,
+      halation: 0,
+      emulsionSoftness: 0,
+      colorPurity: 0,
+    };
+  }
+  const s = Math.min(1, Math.max(0, scale));
+  return {
+    grain: Number((stock.baseGrain * s).toFixed(2)),
+    grainSize: Number((1.0 + (stock.baseGrainSize - 1.0) * s).toFixed(2)),
+    grainClump: Number((0.3 + (stock.grainClump - 0.3) * s).toFixed(2)),
+    halation: Number((stock.baseHalation * 0.72 * s).toFixed(2)),
+    emulsionSoftness: Number((stock.mtfSoftness * s).toFixed(2)),
+    colorPurity: Number((stock.dirStrength * s).toFixed(2)),
+  };
+}

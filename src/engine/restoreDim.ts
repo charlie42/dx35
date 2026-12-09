@@ -1,9 +1,8 @@
 /**
- * Exact client-side port of the `/restore` `dim` rule from `/home/charlie/repos/Upscaler`:
- *   - scripts/research/ceilings.mjs  (DIM = { t: 0.55, dim: 0.80, capC: 18 }, BALANCE = 0.5)
- *   - scripts/research/grey-balance.mjs (greyCast at 200px, NEUTRAL_SHARE = 0.2, LO = 30, HI = 225)
- *   - scripts/research/desaturate.mjs   (hueStats, WINDOW = 60, FLOOR = 12, HI = 0.9, LO = 0.55)
- *   - scripts/research/dimming.mjs      (COLLECTION_DIM = 0.8, luma, clamp, applied)
+ * Exact client-side port of the `/restore` `dim` pipeline:
+ *   - grey-anchor white balance (0.5 strength at 200px probe, neutral share 0.2, [30..225])
+ *   - polychromy-gated desaturation (t = 0.55, 60 deg hue window, floor 12, [0.55..0.90])
+ *   - chroma ceiling (capC = 18) and ×0.80 dimming
  */
 
 export interface DimRule {
@@ -16,6 +15,8 @@ export interface DimRule {
 export interface DimSolution {
   enabled: boolean;
   gains: [number, number, number];
+  rawGains: [number, number, number];
+  balance: number;
   k: number;
   b: number;
   share: number;
@@ -28,7 +29,6 @@ export const PROBE = 180;
 export const COLLECTION_DIM = 0.8;
 
 export const DIM_RULE: DimRule = { t: 0.55, dim: COLLECTION_DIM, capC: 18 };
-export const CEIL_RULE: DimRule = { ...DIM_RULE, capL: 65 };
 
 const FLOOR = 12;
 const WINDOW = 60;
@@ -39,7 +39,7 @@ const NEUTRAL_SHARE = 0.2;
 const GREY_LO = 30;
 const GREY_HI = 225;
 
-const clamp255 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
+const clamp255 = (v: number): number => Math.min(255, Math.max(0, v));
 const luma = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
 function hueOf(r: number, g: number, b: number, c: number, mx: number): number {
@@ -50,7 +50,12 @@ function hueOf(r: number, g: number, b: number, c: number, mx: number): number {
   return h * 60;
 }
 
-function reduce(data: Uint8Array, width: number, height: number, outW: number): {
+function reduce(
+  data: Uint8Array,
+  width: number,
+  height: number,
+  outW: number
+): {
   pixels: Uint8Array;
   width: number;
   height: number;
@@ -90,7 +95,8 @@ function greyCast(data: Uint8Array): { gain: [number, number, number]; chroma: n
   const px = data.length / 3;
   const ch = new Float64Array(px);
   for (let i = 0, n = 0; i < data.length; i += 3, n++) {
-    ch[n] = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
+    ch[n] =
+      Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
   }
 
   const sorted = Float64Array.from(ch).sort();
@@ -135,11 +141,7 @@ function greyCast(data: Uint8Array): { gain: [number, number, number]; chroma: n
 }
 
 function gainsAt(gain: [number, number, number], strength: number): [number, number, number] {
-  return [
-    1 + (gain[0] - 1) * strength,
-    1 + (gain[1] - 1) * strength,
-    1 + (gain[2] - 1) * strength,
-  ];
+  return [1 + (gain[0] - 1) * strength, 1 + (gain[1] - 1) * strength, 1 + (gain[2] - 1) * strength];
 }
 
 function applied(data: Uint8Array, factors: [number, number, number]): Uint8Array {
@@ -181,7 +183,11 @@ function polychromy(share: number): number {
   return share >= HI_SHARE ? 0 : share <= LO_SHARE ? 1 : (HI_SHARE - share) / (HI_SHARE - LO_SHARE);
 }
 
-function measure(px: Uint8Array, k: number, b: number): { rgb: [number, number, number]; chroma: number } {
+function measure(
+  px: Uint8Array,
+  k: number,
+  b: number
+): { rgb: [number, number, number]; chroma: number } {
   let sr = 0;
   let sg = 0;
   let sb = 0;
@@ -227,7 +233,8 @@ export function solveRestoreDim(
   }
 
   const cast = greyCast(reduce(rgb, w, h, CAST_AT).pixels);
-  const gains: [number, number, number] = cast ? gainsAt(cast.gain, BALANCE) : [1, 1, 1];
+  const rawGains: [number, number, number] = cast ? cast.gain : [1, 1, 1];
+  const gains: [number, number, number] = cast ? gainsAt(rawGains, BALANCE) : [1, 1, 1];
   const balanced = applied(rgb, gains);
   const probe = reduce(balanced, w, h, PROBE).pixels;
 
@@ -236,7 +243,8 @@ export function solveRestoreDim(
   let k = kBase;
   let b = rule.dim ?? 1;
 
-  for (let pass = 0; pass < 3; pass++) {
+  const passes = rule.capL ? 3 : 1;
+  for (let pass = 0; pass < passes; pass++) {
     if (rule.capC) {
       const chroma = measure(probe, kBase, 1).chroma * b;
       k = chroma <= rule.capC ? kBase : (kBase * rule.capC) / Math.max(chroma, 0.001);
@@ -250,6 +258,8 @@ export function solveRestoreDim(
   return {
     enabled: true,
     gains,
+    rawGains,
+    balance: BALANCE,
     k: Number(k.toFixed(3)),
     b: Number(b.toFixed(3)),
     share,

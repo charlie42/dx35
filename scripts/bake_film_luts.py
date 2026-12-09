@@ -7,14 +7,16 @@ Bakes 33x33x33 3D LUTs (.bin RGB8) for WebGL2 from:
      (plus Kodak Tri-X 400 & Ilford HP5+ datasheet curves) printed on silver-gelatin paper.
 """
 
+import argparse
 import json
 import os
 import shutil
 import numpy as np
 
-SPEKTRA_PROFILES_DIR = "/tmp/spektrafilm/src/spektrafilm/data/profiles"
-SPEKTRA_LICENSE = "/tmp/spektrafilm/SPEKTRAFILM_LICENSE.txt"
-OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public", "luts")
+DEFAULT_SPEKTRA_DIR = os.environ.get("SPEKTRAFILM_DIR", "/tmp/spektrafilm")
+DEFAULT_OUT_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public", "luts"
+)
 
 WL = np.linspace(380.0, 780.0, 81)  # 5nm steps matching datasheet profiles
 
@@ -65,31 +67,104 @@ XYZ_TO_SRGB = np.array([
 SRGB_TO_XYZ = np.linalg.inv(XYZ_TO_SRGB)
 
 
-def build_spectral_upsampling_basis(illuminant: np.ndarray) -> np.ndarray:
-    """
-    Constructs 3 smooth, physically plausible reflectance basis spectra [81, 3]
-    whose colorimetric integration under `illuminant` maps exact linear sRGB
-    primaries and D65 white cleanly with zero hue error.
-    """
-    # Smooth Gaussian/sigmoid overlapping bands for R, G, B reflectances
-    b_r = 1.0 / (1.0 + np.exp(-(WL - 585.0) / 18.0))
-    b_g = np.exp(-0.5 * ((WL - 540.0) / 42.0) ** 2)
-    b_b = 1.0 / (1.0 + np.exp((WL - 492.0) / 18.0))
-    raw_basis = np.stack([b_r, b_g, b_b], axis=1)  # [81, 3]
+# Smits (1999) non-negative bounded sRGB reflectance basis spectra (380..720nm)
+# Convex combination guarantees strictly physical reflectances in [0, 1] with zero negative lobes.
+_SMITS_WL = np.linspace(380.0, 720.0, 10)
+_SMITS_BASIS = {
+    "white": np.ones(81, dtype=np.float64),
+    "cyan": np.clip(
+        np.interp(WL, _SMITS_WL, [0.9710, 0.9426, 1.0000, 1.0000, 1.0000, 1.0000, 0.1564, 0.0000, 0.0000, 0.0000]),
+        0.0, 1.0,
+    ),
+    "magenta": np.clip(
+        np.interp(WL, _SMITS_WL, [1.0000, 1.0000, 0.9685, 0.2229, 0.0000, 0.0458, 0.8369, 1.0000, 1.0000, 0.9959]),
+        0.0, 1.0,
+    ),
+    "yellow": np.clip(
+        np.interp(WL, _SMITS_WL, [0.0001, 0.0000, 0.1088, 0.6651, 1.0000, 1.0000, 0.9996, 0.9586, 0.9685, 0.9840]),
+        0.0, 1.0,
+    ),
+    "red": np.clip(
+        np.interp(WL, _SMITS_WL, [0.1012, 0.0515, 0.0000, 0.0000, 0.0000, 0.0000, 0.8325, 1.0000, 1.0000, 1.0000]),
+        0.0, 1.0,
+    ),
+    "green": np.clip(
+        np.interp(WL, _SMITS_WL, [0.0000, 0.0000, 0.0273, 0.7937, 1.0000, 0.9418, 0.1719, 0.0000, 0.0000, 0.0025]),
+        0.0, 1.0,
+    ),
+    "blue": np.clip(
+        np.interp(WL, _SMITS_WL, [1.0000, 1.0000, 0.8916, 0.3323, 0.0000, 0.0000, 0.0003, 0.0369, 0.0483, 0.0496]),
+        0.0, 1.0,
+    ),
+}
 
-    # Measure XYZ of the illuminant white (R=1)
+
+def d65_norm_factor(illuminant: np.ndarray) -> np.ndarray:
+    """Computes XYZ normalization so a flat R=1 reflector maps to exact D65 white."""
     xyz_white = (illuminant[:, None] * CMF).sum(axis=0)
-    # Normalize CMF*illuminant so flat R=1 yields D65 white XYZ = (0.95047, 1.0, 1.08883)
     d65_xyz = np.array([0.95047, 1.0, 1.08883])
-    norm_factor = d65_xyz / xyz_white
-    # Measure XYZ of each raw basis vector
-    basis_xyz = (raw_basis.T @ (illuminant[:, None] * CMF)) * norm_factor[None, :]  # [3, 3]
-    basis_rgb = basis_xyz @ XYZ_TO_SRGB.T  # rows = RGB of each basis
-    # Solve mixing matrix M so (raw_basis @ M) produces exact identity sRGB
-    M = np.linalg.inv(basis_rgb)
-    # Orthogonalized smooth basis [81, 3]
-    basis = raw_basis @ M
-    return basis, norm_factor
+    return d65_xyz / xyz_white
+
+
+def upsample_rgb_to_spectrum(lin_rgb: np.ndarray) -> np.ndarray:
+    """
+    Smits (1999) non-negative bounded spectral upsampling [N, 3] -> [N, 81].
+    Decomposes each linear RGB triple into a convex combination of white, secondary
+    (cyan/magenta/yellow), and primary (red/green/blue) reflectance curves so every
+    output spectrum remains strictly within [1e-5, 1.0] without clipping negative lobes.
+    """
+    rgb = np.clip(lin_rgb, 0.0, 1.0)
+    r = rgb[:, 0]
+    g = rgb[:, 1]
+    b = rgb[:, 2]
+
+    w_white = np.minimum(np.minimum(r, g), b)
+    refl = w_white[:, None] * _SMITS_BASIS["white"][None, :]
+
+    r_is_min = (r <= g) & (r <= b)
+    g_is_min = (~r_is_min) & (g <= r) & (g <= b)
+    b_is_min = (~r_is_min) & (~g_is_min)
+
+    # Case 1: R is minimum -> Cyan + (Green or Blue)
+    if np.any(r_is_min):
+        g_rem = g[r_is_min] - r[r_is_min]
+        b_rem = b[r_is_min] - r[r_is_min]
+        w_c = np.minimum(g_rem, b_rem)
+        w_g = np.maximum(g_rem - b_rem, 0.0)
+        w_b = np.maximum(b_rem - g_rem, 0.0)
+        refl[r_is_min] += (
+            w_c[:, None] * _SMITS_BASIS["cyan"][None, :]
+            + w_g[:, None] * _SMITS_BASIS["green"][None, :]
+            + w_b[:, None] * _SMITS_BASIS["blue"][None, :]
+        )
+
+    # Case 2: G is minimum -> Magenta + (Red or Blue)
+    if np.any(g_is_min):
+        r_rem = r[g_is_min] - g[g_is_min]
+        b_rem = b[g_is_min] - g[g_is_min]
+        w_m = np.minimum(r_rem, b_rem)
+        w_r = np.maximum(r_rem - b_rem, 0.0)
+        w_b = np.maximum(b_rem - r_rem, 0.0)
+        refl[g_is_min] += (
+            w_m[:, None] * _SMITS_BASIS["magenta"][None, :]
+            + w_r[:, None] * _SMITS_BASIS["red"][None, :]
+            + w_b[:, None] * _SMITS_BASIS["blue"][None, :]
+        )
+
+    # Case 3: B is minimum -> Yellow + (Red or Green)
+    if np.any(b_is_min):
+        r_rem = r[b_is_min] - b[b_is_min]
+        g_rem = g[b_is_min] - b[b_is_min]
+        w_y = np.minimum(r_rem, g_rem)
+        w_r = np.maximum(r_rem - g_rem, 0.0)
+        w_g = np.maximum(g_rem - r_rem, 0.0)
+        refl[b_is_min] += (
+            w_y[:, None] * _SMITS_BASIS["yellow"][None, :]
+            + w_r[:, None] * _SMITS_BASIS["red"][None, :]
+            + w_g[:, None] * _SMITS_BASIS["green"][None, :]
+        )
+
+    return np.clip(refl, 1e-5, 1.0)
 
 
 def to_arr(x, fill=0.0) -> np.ndarray:
@@ -98,8 +173,8 @@ def to_arr(x, fill=0.0) -> np.ndarray:
     return a.astype(np.float64)
 
 
-def load_profile(filename: str) -> dict:
-    path = os.path.join(SPEKTRA_PROFILES_DIR, filename)
+def load_profile(profiles_dir: str, filename: str) -> dict:
+    path = os.path.join(profiles_dir, filename)
     with open(path, "r") as f:
         raw = json.load(f)
     d = raw["data"]
@@ -131,6 +206,7 @@ def make_lut_grid(size: int = 33) -> np.ndarray:
 
 
 def simulate_color_negative(
+    profiles_dir: str,
     neg_file: str,
     paper_file: str,
     size: int = 33,
@@ -138,17 +214,14 @@ def simulate_color_negative(
     exposure_bias_ev: float = 0.0,
     wb_compensation: float = 1.0,
 ) -> np.ndarray:
-    neg = load_profile(neg_file)
-    paper = load_profile(paper_file)
+    neg = load_profile(profiles_dir, neg_file)
+    paper = load_profile(profiles_dir, paper_file)
 
     srgb_grid = make_lut_grid(size)
     lin_rgb = srgb_to_linear(srgb_grid)
 
-    basis, norm_d65 = build_spectral_upsampling_basis(D65_SPD)
-
-    # Smooth scene reflectance spectrum R(lambda) for every LUT point [N, 81]
-    # Softly keep reflectances positive & physical
-    refl = np.clip(lin_rgb @ basis.T, 1e-5, 1.25)
+    norm_d65 = d65_norm_factor(D65_SPD)
+    refl = upsample_rgb_to_spectrum(lin_rgb)
 
     # 1. Negative film spectral exposure
     sens_neg = 10.0 ** np.clip(neg["log_sens"], -6.0, 2.0)  # [81, 3]
@@ -221,16 +294,17 @@ def simulate_color_negative(
 
 
 def simulate_slide_film(
+    profiles_dir: str,
     slide_file: str,
     size: int = 33,
     exposure_bias_ev: float = 0.0,
 ) -> np.ndarray:
-    slide = load_profile(slide_file)
+    slide = load_profile(profiles_dir, slide_file)
     srgb_grid = make_lut_grid(size)
     lin_rgb = srgb_to_linear(srgb_grid)
 
-    basis, norm_d65 = build_spectral_upsampling_basis(D65_SPD)
-    refl = np.clip(lin_rgb @ basis.T, 1e-5, 1.25)
+    norm_d65 = d65_norm_factor(D65_SPD)
+    refl = upsample_rgb_to_spectrum(lin_rgb)
 
     sens = 10.0 ** np.clip(slide["log_sens"], -6.0, 2.0)
     kernel = D55_SPD[:, None] * sens
@@ -287,16 +361,14 @@ def simulate_bw_datasheet(
     """
     srgb_grid = make_lut_grid(size)
     lin_rgb = srgb_to_linear(srgb_grid)
-
-    basis, _ = build_spectral_upsampling_basis(D65_SPD)
-    refl = np.clip(lin_rgb @ basis.T, 1e-5, 1.25)
+    refl = upsample_rgb_to_spectrum(lin_rgb)
 
     # Interpolate datasheet spectral sensitivity onto 380..780nm
     s_lambda = np.interp(WL, spec_wl, spec_rel, left=0.0, right=0.0)
     kernel = D55_SPD * s_lambda  # [81]
 
     # Measure effective sRGB linear spectral weights for diagnostics
-    e_prim = (basis.T @ kernel)
+    e_prim = upsample_rgb_to_spectrum(np.eye(3)) @ kernel
     e_prim = np.maximum(e_prim, 0.0)
     e_prim_norm = e_prim / e_prim.sum()
     print(f"    -> Integrated datasheet sRGB spectral weights: R={e_prim_norm[0]:.3f}, G={e_prim_norm[1]:.3f}, B={e_prim_norm[2]:.3f}")
@@ -340,10 +412,10 @@ def simulate_bw_datasheet(
     return out
 
 
-def save_lut_bin(name: str, rgb_float: np.ndarray, size: int = 33) -> None:
-    os.makedirs(OUT_DIR, exist_ok=True)
+def save_lut_bin(out_dir: str, name: str, rgb_float: np.ndarray, size: int = 33) -> None:
+    os.makedirs(out_dir, exist_ok=True)
     u8 = np.clip(np.round(rgb_float * 255.0), 0, 255).astype(np.uint8)
-    out_path = os.path.join(OUT_DIR, f"{name}.bin")
+    out_path = os.path.join(out_dir, f"{name}.bin")
     u8.tofile(out_path)
 
     # Diagnostic check on neutral gray ramp (0%, 25%, 50%, 75%, 100%)
@@ -357,9 +429,32 @@ def save_lut_bin(name: str, rgb_float: np.ndarray, size: int = 33) -> None:
 
 
 def main() -> None:
-    os.makedirs(OUT_DIR, exist_ok=True)
-    if os.path.exists(SPEKTRA_LICENSE):
-        shutil.copyfile(SPEKTRA_LICENSE, os.path.join(OUT_DIR, "SPEKTRAFILM_LICENSE.txt"))
+    parser = argparse.ArgumentParser(description="Bake 33^3 datasheet film LUTs for DX35.")
+    parser.add_argument(
+        "--spektrafilm-dir",
+        default=DEFAULT_SPEKTRA_DIR,
+        help="Path to cloned spektrafilm repository (or set SPEKTRAFILM_DIR env var).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=DEFAULT_OUT_DIR,
+        help="Output directory for baked .bin 3D LUTs.",
+    )
+    args = parser.parse_args()
+
+    profiles_dir = os.path.join(args.spektrafilm_dir, "src", "spektrafilm", "data", "profiles")
+    license_path = os.path.join(args.spektrafilm_dir, "SPEKTRAFILM_LICENSE.txt")
+    out_dir = args.out_dir
+
+    os.makedirs(out_dir, exist_ok=True)
+    if os.path.exists(license_path):
+        shutil.copyfile(license_path, os.path.join(out_dir, "SPEKTRAFILM_LICENSE.txt"))
+
+    if not os.path.isdir(profiles_dir):
+        raise FileNotFoundError(
+            f"spektrafilm profiles directory not found at '{profiles_dir}'. "
+            "Pass --spektrafilm-dir <path> or set SPEKTRAFILM_DIR."
+        )
 
     print("Baking spectral color negative & slide LUTs from spektrafilm CC BY-SA 4.0 profiles...")
     color_jobs = [
@@ -372,16 +467,18 @@ def main() -> None:
         ("cinestill800t", "kodak_vision3_500t.json", "kodak_endura_premier.json", 0.02, 0.55),
     ]
     for out_name, neg_f, pap_f, ev, wb_comp in color_jobs:
-        rgb = simulate_color_negative(neg_f, pap_f, size=33, exposure_bias_ev=ev, wb_compensation=wb_comp)
-        save_lut_bin(out_name, rgb, 33)
+        rgb = simulate_color_negative(
+            profiles_dir, neg_f, pap_f, size=33, exposure_bias_ev=ev, wb_compensation=wb_comp
+        )
+        save_lut_bin(out_dir, out_name, rgb, 33)
 
     slide_jobs = [
         ("kodachrome64", "kodak_kodachrome_64.json", 0.0),
         ("provia100f", "fujifilm_provia_100f.json", 0.0),
     ]
     for out_name, slide_f, ev in slide_jobs:
-        rgb = simulate_slide_film(slide_f, size=33, exposure_bias_ev=ev)
-        save_lut_bin(out_name, rgb, 33)
+        rgb = simulate_slide_film(profiles_dir, slide_f, size=33, exposure_bias_ev=ev)
+        save_lut_bin(out_dir, out_name, rgb, 33)
 
     print("Baking B&W datasheet LUTs (Fomapan 400 Action, Tri-X 400, Ilford HP5+)...")
 
@@ -397,7 +494,7 @@ def main() -> None:
         paper_gamma=1.36, paper_toe=0.06, paper_shoulder=0.02,
         paper_tint=(1.00, 0.997, 0.988),  # Subtle classic Fomabrom silver-gelatin paper warmth
     )
-    save_lut_bin("fomapan400", rgb_foma, 33)
+    save_lut_bin(out_dir, "fomapan400", rgb_foma, 33)
 
     # --- 2. KODAK TRI-X 400 (Official Kodak F-4017 datasheet: punchy S-curve, classic panchromatic) ---
     trix_wl = np.array([380, 400, 430, 460, 500, 540, 580, 620, 650, 670, 690])
@@ -409,7 +506,7 @@ def main() -> None:
         paper_gamma=1.56, paper_toe=0.0, paper_shoulder=0.01,
         paper_tint=(1.00, 1.00, 0.996),
     )
-    save_lut_bin("trix400", rgb_trix, 33)
+    save_lut_bin(out_dir, "trix400", rgb_trix, 33)
 
     # --- 3. ILFORD HP5 PLUS (Official Ilford datasheet: wide latitude, open shadows, smooth long curve) ---
     hp5_wl = np.array([380, 400, 430, 460, 500, 540, 580, 620, 650, 675, 690])
@@ -421,7 +518,7 @@ def main() -> None:
         paper_gamma=1.24, paper_toe=0.14, paper_shoulder=0.015,
         paper_tint=(0.996, 0.998, 1.00),
     )
-    save_lut_bin("hp5", rgb_hp5, 33)
+    save_lut_bin(out_dir, "hp5", rgb_hp5, 33)
 
     # --- 4. PUSHED ISO 3200 / 6400 (Ilford Delta 3200 / P3200 pushed curve: elevated base fog, steep pushed midtones, thick-emulsion shoulder) ---
     d32_wl = np.array([380, 400, 430, 460, 500, 540, 580, 620, 650, 670, 690])
@@ -434,7 +531,7 @@ def main() -> None:
         paper_gamma=1.68, paper_toe=0.10, paper_shoulder=0.025,
         paper_tint=(0.996, 0.996, 0.990),
     )
-    save_lut_bin("delta3200", rgb_d32, 33)
+    save_lut_bin(out_dir, "delta3200", rgb_d32, 33)
 
     print("All 12 datasheet-backed 33^3 3D LUTs baked cleanly to public/luts/!")
 
