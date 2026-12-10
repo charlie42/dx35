@@ -74,10 +74,7 @@ export const EditorialLookGrid: React.FC = () => {
                 )}
 
                 {showHints && isCursor && (
-                  <>
-                    <Keycap className="absolute top-1.5 left-1.5 z-20">← →</Keycap>
-                    <Keycap className="absolute top-1.5 right-1.5 z-20">↵</Keycap>
-                  </>
+                  <Keycap className="absolute top-1.5 left-1.5 z-20">← →</Keycap>
                 )}
                 <span
                   className={

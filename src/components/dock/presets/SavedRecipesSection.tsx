@@ -234,10 +234,7 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
                   }`}
                 >
                   {showHints && isCursor && (
-                    <>
-                      <Keycap className="absolute top-1.5 left-1.5 z-20">← →</Keycap>
-                      <Keycap className="absolute top-1.5 right-1.5 z-20">↵</Keycap>
-                    </>
+                    <Keycap className="absolute top-1.5 left-1.5 z-20">← →</Keycap>
                   )}
                   <span className="font-mono text-[15px] font-medium tracking-[0.06em]">
                     {stockCode}

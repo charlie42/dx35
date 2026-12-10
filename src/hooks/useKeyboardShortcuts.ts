@@ -220,20 +220,7 @@ export function useKeyboardShortcuts({
         const dir = e.key === 'ArrowRight' ? 1 : -1;
 
         if (focus.mode === 'presets') {
-          const filmCount = FILM_STOCK_LIST.length;
-          const total = filmCount + EDITORIAL_LOOK_IDS.length + 1 + recipes.length;
-          const nextIdx = Math.max(0, Math.min(total - 1, presetCursor + dir));
-          store.setPresetCursor(nextIdx);
-          if (nextIdx !== presetCursor) {
-            if (nextIdx < filmCount) {
-              // 35mm film stocks preserve edits, safe to live-preview while arrowing
-              store.setFocus({ presetControl: 'film' });
-              store.selectFilmStock(FILM_STOCK_LIST[nextIdx].id);
-            } else {
-              // Editorial looks, Match & Recipes overwrite edits — move cursor only, Enter applies
-              store.setFocus({ presetControl: 'look' });
-            }
-          }
+          store.stepPresetCursor(dir);
           return;
         }
 

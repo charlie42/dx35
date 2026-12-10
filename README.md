@@ -25,7 +25,7 @@ DX35 models real 35mm film color science, subtractive OKLab color density, physi
 | `1` / `2` or `Tab` | Switch between **Presets** and **Adjust** |
 | `←` / `→` | Move across the active preset or adjust grid |
 | `↑` / `↓` or `-` / `+` | Adjust the active vertical scrubber (`Shift` for fine steps) |
-| `Enter` | Apply highlighted editorial look / recipe, or cycle tool sub-controls |
+| `Enter` | Open Match Reference picker, or cycle tool sub-controls |
 | `R` (or `Backspace` / `0`) | Reset active slider |
 | Hold `Space` | Compare with original |
 | `\` | Toggle live before/after split curtain |

@@ -115,6 +115,7 @@ export interface EditorStore {
   // Basic UI & history actions
   setFocus: (patch: Partial<StudioFocusState>) => void;
   setPresetCursor: (cursor: number) => void;
+  stepPresetCursor: (dir: -1 | 1) => void;
   setShowOriginal: (show: boolean) => void;
   setSplitCompare: (active: boolean) => void;
   toggleSplitCompare: () => void;
@@ -227,6 +228,32 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       eyedropperActive: patch.mode === 'crop' ? false : s.eyedropperActive,
     })),
   setPresetCursor: (presetCursor) => set({ presetCursor }),
+  stepPresetCursor: (dir) => {
+    const { presetCursor, recipes, refStats } = get();
+    const filmCount = FILM_STOCK_LIST.length;
+    const matchIdx = filmCount + EDITORIAL_LOOK_IDS.length;
+    const total = matchIdx + 1 + recipes.length;
+    const nextIdx = Math.max(0, Math.min(total - 1, presetCursor + dir));
+    if (nextIdx === presetCursor) return;
+
+    set({ presetCursor: nextIdx });
+
+    if (nextIdx < filmCount) {
+      get().setFocus({ presetControl: 'film' });
+      get().selectFilmStock(FILM_STOCK_LIST[nextIdx].id);
+    } else if (nextIdx < matchIdx) {
+      get().setFocus({ presetControl: 'look' });
+      const lookId = EDITORIAL_LOOK_IDS[nextIdx - filmCount];
+      if (lookId) get().selectSmartLook(lookId);
+    } else if (nextIdx === matchIdx) {
+      get().setFocus({ presetControl: 'look' });
+      if (refStats) get().reapplyReference();
+    } else {
+      get().setFocus({ presetControl: 'look' });
+      const recipe = recipes[nextIdx - matchIdx - 1];
+      if (recipe) get().applyRecipe(recipe);
+    }
+  },
   setShowOriginal: (showOriginal) => set({ showOriginal }),
   setSplitCompare: (splitCompare) => set({ splitCompare }),
   toggleSplitCompare: () => set((s) => ({ splitCompare: !s.splitCompare })),

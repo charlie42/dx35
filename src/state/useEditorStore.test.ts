@@ -4,9 +4,11 @@ import {
   ADJUST_TOOLS,
   countModifiedAdjustTools,
   createInitialFocusState,
+  EDITORIAL_LOOK_IDS,
   hasAnyEdits,
   resolveActiveControl,
 } from '../config/controls';
+import { FILM_STOCK_LIST } from '../engine/filmStocks';
 import type { DimSolution } from '../engine/restoreDim';
 import type { ImageStats, Lut3D } from '../types/editor';
 import { createInitialHistory } from './history';
@@ -323,5 +325,49 @@ describe('useEditorStore', () => {
 
     store.undo();
     expect(useEditorStore.getState().history.present.temperature).toBe(0.35);
+  });
+
+  it('steps preset cursor across 35mm film stocks, editorial looks, match, and saved recipes', () => {
+    const store = useEditorStore.getState();
+    store.mountAnalyzedImage('street.jpg', MOCK_STATS, MOCK_DIM);
+    store.updateEditState((p) => ({ ...p, exposure: 0.42 }));
+    store.saveRecipe('Warm Street');
+
+    // Step across the last film stock into Editorial looks
+    const lastFilmIdx = FILM_STOCK_LIST.length - 1;
+    store.setPresetCursor(lastFilmIdx - 1);
+    store.stepPresetCursor(1);
+    expect(useEditorStore.getState().presetCursor).toBe(lastFilmIdx);
+    expect(useEditorStore.getState().focus.presetControl).toBe('film');
+    expect(useEditorStore.getState().history.present.filmStock).toBe(
+      FILM_STOCK_LIST[lastFilmIdx].id
+    );
+
+    // Next step enters Editorial looks and applies each look live
+    for (let i = 0; i < EDITORIAL_LOOK_IDS.length; i++) {
+      store.stepPresetCursor(1);
+      expect(useEditorStore.getState().presetCursor).toBe(FILM_STOCK_LIST.length + i);
+      expect(useEditorStore.getState().focus.presetControl).toBe('look');
+      expect(useEditorStore.getState().history.present.activeLook).toBe(EDITORIAL_LOOK_IDS[i]);
+    }
+
+    // Step onto Match (no ref loaded -> keeps look without crashing), then onto Saved Recipe
+    const matchIdx = FILM_STOCK_LIST.length + EDITORIAL_LOOK_IDS.length;
+    store.stepPresetCursor(1);
+    expect(useEditorStore.getState().presetCursor).toBe(matchIdx);
+    expect(useEditorStore.getState().history.present.activeLook).toBe(
+      EDITORIAL_LOOK_IDS[EDITORIAL_LOOK_IDS.length - 1]
+    );
+
+    store.stepPresetCursor(1);
+    expect(useEditorStore.getState().presetCursor).toBe(matchIdx + 1);
+    expect(useEditorStore.getState().history.present.exposure).toBe(0.42);
+
+    // Stepping back onto Editorial re-applies the last editorial look
+    store.stepPresetCursor(-1);
+    store.stepPresetCursor(-1);
+    expect(useEditorStore.getState().history.present.activeLook).toBe(
+      EDITORIAL_LOOK_IDS[EDITORIAL_LOOK_IDS.length - 1]
+    );
   });
 });
