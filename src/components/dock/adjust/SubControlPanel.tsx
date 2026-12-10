@@ -203,11 +203,26 @@ const LightShapeControls: React.FC = () => {
           type="button"
           onClick={() => {
             pushSnapshot();
-            updateEditState((p) => ({
-              ...p,
-              activeLook: p.activeLook === 'original' ? 'custom' : p.activeLook,
-              lightShape: { ...p.lightShape, enabled: !p.lightShape.enabled },
-            }));
+            updateEditState((p) => {
+              const enabling = !p.lightShape.enabled;
+              const crop = p.geometry.crop;
+              const inCrop =
+                p.lightShape.x >= crop.x &&
+                p.lightShape.x <= crop.x + crop.w &&
+                p.lightShape.y >= crop.y &&
+                p.lightShape.y <= crop.y + crop.h;
+              return {
+                ...p,
+                activeLook: p.activeLook === 'original' ? 'custom' : p.activeLook,
+                lightShape: {
+                  ...p.lightShape,
+                  enabled: enabling,
+                  ...(enabling && !inCrop
+                    ? { x: crop.x + crop.w * 0.5, y: crop.y + crop.h * 0.5 }
+                    : {}),
+                },
+              };
+            });
           }}
           className={`h-8 flex-1 rounded-[2px] border text-[12px] font-medium transition-colors duration-150 ${
             lightShape.enabled
@@ -266,8 +281,8 @@ const LightShapeControls: React.FC = () => {
                   ...p,
                   lightShape: {
                     ...p.lightShape,
-                    x: 0.5,
-                    y: 0.5,
+                    x: p.geometry.crop.x + p.geometry.crop.w * 0.5,
+                    y: p.geometry.crop.y + p.geometry.crop.h * 0.5,
                     angle: -0.6,
                     radius: 0.55,
                   },

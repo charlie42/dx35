@@ -54,6 +54,42 @@ import { loadStoredRecipes, saveStoredRecipes } from './recipesStorage';
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let scrubHudTimer: ReturnType<typeof setTimeout> | null = null;
 
+function wrapAnglePi(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function rotateLightShapeQuarterTurn(
+  ls: EditState['lightShape'],
+  delta: -1 | 1
+): EditState['lightShape'] {
+  if (!ls.enabled) return ls;
+  return {
+    ...ls,
+    x: delta > 0 ? 1 - ls.y : ls.y,
+    y: delta > 0 ? ls.x : 1 - ls.x,
+    angle: wrapAnglePi(ls.angle + (delta > 0 ? Math.PI / 2 : -Math.PI / 2)),
+  };
+}
+
+function flipLightShape(ls: EditState['lightShape'], axis: 'h' | 'v'): EditState['lightShape'] {
+  if (!ls.enabled) return ls;
+  if (axis === 'h') {
+    return {
+      ...ls,
+      x: 1 - ls.x,
+      angle: wrapAnglePi(Math.atan2(Math.sin(ls.angle), -Math.cos(ls.angle))),
+    };
+  }
+  return {
+    ...ls,
+    y: 1 - ls.y,
+    angle: wrapAnglePi(-ls.angle),
+  };
+}
+
 function revokeObjectUrlSafe(url: string | null): void {
   if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     URL.revokeObjectURL(url);
@@ -434,7 +470,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           imageStats && g.constrainCrop
             ? refitCropForGeometry(g, imageStats.width, imageStats.height, true)
             : createDefaultCropRect();
-        return { ...prev, geometry: g };
+        return {
+          ...prev,
+          geometry: g,
+          lightShape: rotateLightShapeQuarterTurn(prev.lightShape, delta),
+        };
       }),
     }));
   },
@@ -464,7 +504,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
             y2: 1 - l.y2,
           }));
         }
-        return { ...prev, geometry: g };
+        return {
+          ...prev,
+          geometry: g,
+          lightShape: flipLightShape(prev.lightShape, axis),
+        };
       }),
     }));
   },
@@ -526,14 +570,35 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((s) => ({
       history: commitHistoryUpdater(s.history, (prev) => {
         const g = cloneGeometryState(prev.geometry);
-        // Undo sign flips on perspective angles when clearing active flips
+        // Undo sign flips on perspective angles & light shaping when clearing active flips
+        let nextLight = prev.lightShape;
         if (g.flipH) {
           g.horizontal = -g.horizontal;
           g.rotate = -g.rotate;
+          nextLight = flipLightShape(nextLight, 'h');
         }
         if (g.flipV) {
           g.vertical = -g.vertical;
           g.rotate = -g.rotate;
+          nextLight = flipLightShape(nextLight, 'v');
+        }
+        // Undo rotate90 axis swaps on perspective angles & light shaping so perspective stays aligned
+        if (g.rotate90 === 1) {
+          const prevV = g.vertical;
+          g.vertical = g.horizontal;
+          g.horizontal = -prevV;
+          g.aspect = -g.aspect;
+          nextLight = rotateLightShapeQuarterTurn(nextLight, -1);
+        } else if (g.rotate90 === 2) {
+          g.vertical = -g.vertical;
+          g.horizontal = -g.horizontal;
+          nextLight = rotateLightShapeQuarterTurn(rotateLightShapeQuarterTurn(nextLight, -1), -1);
+        } else if (g.rotate90 === 3) {
+          const prevV = g.vertical;
+          g.vertical = -g.horizontal;
+          g.horizontal = prevV;
+          g.aspect = -g.aspect;
+          nextLight = rotateLightShapeQuarterTurn(nextLight, 1);
         }
         g.cropAspect = 'free';
         g.cropAspectInverted = false;
@@ -546,7 +611,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           g.constrainCrop && imageStats
             ? refitCropForGeometry(g, imageStats.width, imageStats.height, true)
             : createDefaultCropRect();
-        return { ...prev, geometry: g };
+        return { ...prev, geometry: g, lightShape: nextLight };
       }),
     }));
     flashToast('Reset crop');

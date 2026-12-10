@@ -57,7 +57,8 @@ vec2 mapGeometryUv(
   vec2 p = proj.xy / proj.z;
   if (abs(lensK1) > 1e-5) {
     float r2 = dot(p, p) * 2.0;
-    p *= max(0.25, 1.0 + lensK1 * r2);
+    // Strictly monotonic for both pincushion (k1 > 0) and barrel (k1 < 0) without corner fold-over
+    p *= lensK1 >= 0.0 ? (1.0 + lensK1 * r2) : inversesqrt(1.0 - 2.0 * lensK1 * r2);
   }
   vec2 oriUv = p / max(normSize, vec2(1e-4)) + 0.5;
   float inside =

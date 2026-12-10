@@ -5,7 +5,8 @@ import {
   type GeometryTransform,
   getOutputDimensions,
 } from './geometry/transform';
-import { BlurPyramid } from './gl/blurPyramid';
+import { BLUR_NEAR_LONG, BLUR_WIDE_LONG, BlurPyramid } from './gl/blurPyramid';
+import { createFilmGrainTexture } from './gl/grainTexture';
 import { createProgram } from './gl/program';
 import {
   createIdentityLut3D,
@@ -64,8 +65,10 @@ export class WebGLPhotoEngine {
 
   private imageTex: WebGLTexture | null = null;
   private dummyLutTex: WebGLTexture | null = null;
+  private grainTex: WebGLTexture | null = null;
   private lutTex: WebGLTexture | null = null;
   private lutSize = 2;
+  private lutIsBW = false;
   private lutDomainMin: [number, number, number] = [0, 0, 0];
   private lutDomainMax: [number, number, number] = [1, 1, 1];
 
@@ -99,6 +102,7 @@ export class WebGLPhotoEngine {
     this.contextLost = false;
     this.imageTex = null;
     this.dummyLutTex = null;
+    this.grainTex = null;
     this.lutTex = null;
     this.filmLutTex = null;
     this.pyramid.resetHandles();
@@ -152,6 +156,7 @@ export class WebGLPhotoEngine {
     this.blurLoc = getBlurUniforms(gl, this.blurProg);
     this.mainLoc = getMainUniforms(gl, this.mainProg);
     this.dummyLutTex = createIdentityLut3D(gl);
+    this.grainTex = createFilmGrainTexture(gl);
   }
 
   public getImageSize(): { width: number; height: number } {
@@ -190,12 +195,27 @@ export class WebGLPhotoEngine {
       gl.deleteTexture(this.lutTex);
       this.lutTex = null;
       this.lutSize = 2;
+      this.lutIsBW = false;
       this.lutDomainMin = [0, 0, 0];
       this.lutDomainMax = [1, 1, 1];
     }
     if (!lut) return;
     this.lutTex = uploadLut3DTexture(gl, lut, gl.TEXTURE2, true);
     this.lutSize = lut.size;
+    // Detect monochrome custom LUTs so C-41 chroma grain disables cleanly on B&W LUTs
+    let maxSpread = 0;
+    const data = lut.data;
+    for (let i = 0; i < data.length; i += 3) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      if (spread > maxSpread) {
+        maxSpread = spread;
+        if (maxSpread >= 0.015) break;
+      }
+    }
+    this.lutIsBW = maxSpread < 0.015;
     this.lutDomainMin = lut.domainMin ? [...lut.domainMin] : [0, 0, 0];
     this.lutDomainMax = lut.domainMax ? [...lut.domainMax] : [1, 1, 1];
   }
@@ -291,13 +311,12 @@ export class WebGLPhotoEngine {
   private runBlurPyramidPasses(
     state: EditState,
     params: DerivedRenderParams,
-    geo: GeometryTransform,
-    cropRect: [number, number, number, number],
-    effWidth: number,
-    effHeight: number
+    geo: GeometryTransform
   ): void {
     const gl = this.gl;
-    this.pyramid.ensureSize(effWidth, effHeight);
+    // Always anchor blur pyramids to the full rectified oriented frame so Halation, Clarity,
+    // and Mackie adjacency stay scale-invariant across Crop mode and off-crop highlights scatter inward.
+    this.pyramid.ensureSize(geo.orientedWidth, geo.orientedHeight);
     const { nearA, nearB, wideA, wideB, nearW, nearH, wideW, wideH } = this.pyramid;
     if (!nearA || !nearB || !wideA || !wideB || !this.imageTex) return;
 
@@ -309,8 +328,8 @@ export class WebGLPhotoEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.imageTex);
     gl.uniform1i(el.uImage, 0);
-    gl.uniform2f(el.uImageSize, effWidth, effHeight);
-    gl.uniform4f(el.uCropRect, cropRect[0], cropRect[1], cropRect[2], cropRect[3]);
+    gl.uniform2f(el.uImageSize, geo.orientedWidth, geo.orientedHeight);
+    gl.uniform4f(el.uCropRect, 0, 0, 1, 1);
     gl.uniformMatrix3fv(el.uGeoInvMat, false, geo.invColMajor);
     gl.uniform2f(el.uGeoNormSize, geo.normW, geo.normH);
     gl.uniform1f(el.uGeoDistortion, geo.lensDistortion);
@@ -341,54 +360,57 @@ export class WebGLPhotoEngine {
       params.extractLumaWeights[1],
       params.extractLumaWeights[2]
     );
+    gl.uniform1f(el.uBlurRgbScale, this.pyramid.getRgbScale());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // Pass 2A: Tight inner emulsion scatter blur (Near pyramid)
+    // Pass 2A: Tight inner emulsion scatter blur (Near pyramid, isotropic UV step, zero ringing)
     gl.useProgram(this.blurProg);
     const bl = this.blurLoc;
     gl.uniform1i(bl.uTex, 0);
 
-    for (let pass = 0; pass < 2; pass++) {
-      const stride = 0.85 + pass * 0.65;
+    const nearStepX = 1.0 / Math.max(BLUR_NEAR_LONG * geo.normW, 1);
+    const nearStepY = 1.0 / Math.max(BLUR_NEAR_LONG * geo.normH, 1);
+    for (let pass = 0; pass < 3; pass++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, nearB.fbo);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, nearA.tex);
-      gl.uniform2f(bl.uDir, stride / nearW, 0.0);
+      gl.uniform2f(bl.uDir, nearStepX, 0.0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, nearA.fbo);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, nearB.tex);
-      gl.uniform2f(bl.uDir, 0.0, stride / nearH);
+      gl.uniform2f(bl.uDir, 0.0, nearStepY);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Pass 2B: Downsample Near -> Wide & run broad outer film-base halo blur
+    // Pass 2B: Downsample Near -> Wide & run broad outer film-base halo blur (monotone 5-tap)
+    const wideStepX = 1.0 / Math.max(BLUR_WIDE_LONG * geo.normW, 1);
+    const wideStepY = 1.0 / Math.max(BLUR_WIDE_LONG * geo.normH, 1);
     gl.viewport(0, 0, wideW, wideH);
     gl.bindFramebuffer(gl.FRAMEBUFFER, wideB.fbo);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, nearA.tex);
-    gl.uniform2f(bl.uDir, 1.15 / wideW, 0.0);
+    gl.uniform2f(bl.uDir, wideStepX, 0.0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, wideA.fbo);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, wideB.tex);
-    gl.uniform2f(bl.uDir, 0.0, 1.15 / wideH);
+    gl.uniform2f(bl.uDir, 0.0, wideStepY);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    for (let pass = 0; pass < 2; pass++) {
-      const stride = 1.45 + pass * 1.15;
+    for (let pass = 0; pass < 3; pass++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, wideB.fbo);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, wideA.tex);
-      gl.uniform2f(bl.uDir, stride / wideW, 0.0);
+      gl.uniform2f(bl.uDir, wideStepX, 0.0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, wideA.fbo);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, wideB.tex);
-      gl.uniform2f(bl.uDir, 0.0, stride / wideH);
+      gl.uniform2f(bl.uDir, 0.0, wideStepY);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
   }
@@ -414,7 +436,7 @@ export class WebGLPhotoEngine {
     gl.bindVertexArray(this.vao);
 
     if (params.needsBlurPyramids) {
-      this.runBlurPyramidPasses(state, params, geo, cropRect, effDims.width, effDims.height);
+      this.runBlurPyramidPasses(state, params, geo);
     }
 
     // Pass 3: Main Physical Film Emulation & Grading Shader
@@ -436,6 +458,7 @@ export class WebGLPhotoEngine {
     gl.bindTexture(gl.TEXTURE_3D, hasLut ? this.lutTex : this.dummyLutTex);
     gl.uniform1i(ml.uLut, 2);
     gl.uniform1i(ml.uHasLut, hasLut ? 1 : 0);
+    gl.uniform1i(ml.uLutIsBW, hasLut && this.lutIsBW ? 1 : 0);
     gl.uniform1f(ml.uLutStrength, hasLut ? state.lutStrength : 0);
     gl.uniform1f(ml.uLutSize, hasLut ? this.lutSize : 2);
     gl.uniform3f(
@@ -462,6 +485,11 @@ export class WebGLPhotoEngine {
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, this.pyramid.wideA!.tex);
     gl.uniform1i(ml.uBlurWide, 4);
+
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.grainTex);
+    gl.uniform1i(ml.uGrainTex, 5);
+    gl.uniform1f(ml.uBlurRgbInvScale, 1.0 / this.pyramid.getRgbScale());
 
     gl.uniform2f(ml.uResolution, drawW, drawH);
     gl.uniform2f(ml.uImageSize, effDims.width, effDims.height);
@@ -676,10 +704,14 @@ export class WebGLPhotoEngine {
   public exportBlob(
     state: EditState,
     mimeType: 'image/png' | 'image/jpeg' = 'image/jpeg',
-    quality = 0.95
+    quality = 0.95,
+    filmLut: Lut3D | null = null
   ): Promise<Blob> {
     if (this.contextLost) {
       return Promise.reject(new Error('WebGL context is currently lost.'));
+    }
+    if (!this.imageTex || !this.pyramid.isReady()) {
+      return Promise.reject(new Error('No photo is loaded for export.'));
     }
     const gl = this.gl;
     const maxDim = this.getMaxRenderDim();
@@ -696,29 +728,38 @@ export class WebGLPhotoEngine {
     const prevApplyCrop = this.lastApplyCrop;
     const prevShowUnwarped = this.lastShowUnwarpedOriginal;
 
-    // Render full-res frame, synchronously snapshot to an offscreen 2D canvas sized to the
-    // actual allocated WebGL drawing buffer, and immediately restore the live preview canvas.
-    this.render(state, false, exportW, exportH, -1, true, false);
-    const actualW = gl.drawingBufferWidth;
-    const actualH = gl.drawingBufferHeight;
-    if (actualW <= 0 || actualH <= 0) {
-      this.render(
-        prevState,
-        prevShowOriginal,
-        prevW,
-        prevH,
-        prevSplitX,
-        prevApplyCrop,
-        prevShowUnwarped
-      );
-      return Promise.reject(new Error('WebGL drawing buffer allocation failed.'));
-    }
-
+    let tempFilmTex: WebGLTexture | null = null;
     const offscreen = document.createElement('canvas');
-    offscreen.width = actualW;
-    offscreen.height = actualH;
-    const ctx = offscreen.getContext('2d');
-    if (!ctx) {
+    try {
+      let filmOverride: { tex: WebGLTexture; size: number; stockId: FilmStockId } | null = null;
+      if (filmLut && state.filmStock !== 'none') {
+        tempFilmTex = uploadLut3DTexture(gl, filmLut, gl.TEXTURE3, false);
+        filmOverride = { tex: tempFilmTex, size: filmLut.size, stockId: state.filmStock };
+      }
+
+      // Render full-res frame, synchronously snapshot to an offscreen 2D canvas sized to the
+      // actual allocated WebGL drawing buffer, and restore live preview cleanly in finally.
+      if (this.canvas.width !== exportW || this.canvas.height !== exportH) {
+        this.canvas.width = exportW;
+        this.canvas.height = exportH;
+      }
+      const actualW = gl.drawingBufferWidth;
+      const actualH = gl.drawingBufferHeight;
+      if (actualW <= 0 || actualH <= 0) {
+        return Promise.reject(new Error('WebGL drawing buffer allocation failed.'));
+      }
+
+      this.drawToTarget(state, null, actualW, actualH, false, -1, true, false, filmOverride);
+
+      offscreen.width = actualW;
+      offscreen.height = actualH;
+      const ctx = offscreen.getContext('2d');
+      if (!ctx) {
+        return Promise.reject(new Error('Failed to create export canvas.'));
+      }
+      ctx.drawImage(this.canvas, 0, 0, actualW, actualH);
+    } finally {
+      if (tempFilmTex) gl.deleteTexture(tempFilmTex);
       this.render(
         prevState,
         prevShowOriginal,
@@ -728,18 +769,7 @@ export class WebGLPhotoEngine {
         prevApplyCrop,
         prevShowUnwarped
       );
-      return Promise.reject(new Error('Failed to create export canvas.'));
     }
-    ctx.drawImage(this.canvas, 0, 0, actualW, actualH);
-    this.render(
-      prevState,
-      prevShowOriginal,
-      prevW,
-      prevH,
-      prevSplitX,
-      prevApplyCrop,
-      prevShowUnwarped
-    );
 
     return new Promise((resolve, reject) => {
       offscreen.toBlob(
@@ -760,6 +790,7 @@ export class WebGLPhotoEngine {
     const gl = this.gl;
     if (this.imageTex) gl.deleteTexture(this.imageTex);
     if (this.dummyLutTex) gl.deleteTexture(this.dummyLutTex);
+    if (this.grainTex) gl.deleteTexture(this.grainTex);
     if (this.lutTex) gl.deleteTexture(this.lutTex);
     if (this.filmLutTex) gl.deleteTexture(this.filmLutTex);
     this.pyramid.dispose();

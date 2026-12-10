@@ -305,6 +305,33 @@ describe('useEditorStore', () => {
     expect(useEditorStore.getState().history.present.geometry.rotate90).toBe(3);
   });
 
+  it('keeps light shaping and perspective angles aligned across rotate, flip, and resetCrop', () => {
+    const store = useEditorStore.getState();
+    store.mountAnalyzedImage('arch.jpg', MOCK_STATS, MOCK_DIM);
+    store.updateEditState((p) => ({
+      ...p,
+      geometry: { ...p.geometry, vertical: 10, horizontal: -6, aspect: 0.2 },
+      lightShape: { ...p.lightShape, enabled: true, x: 0.25, y: 0.4, angle: 0.3 },
+    }));
+
+    store.toggleFlip('h');
+    expect(useEditorStore.getState().history.present.lightShape.x).toBeCloseTo(0.75, 5);
+    store.rotateQuarterTurn(1);
+    expect(useEditorStore.getState().history.present.lightShape.x).toBeCloseTo(0.6, 5);
+    expect(useEditorStore.getState().history.present.lightShape.y).toBeCloseTo(0.75, 5);
+
+    store.resetCrop();
+    const afterReset = useEditorStore.getState().history.present;
+    expect(afterReset.geometry.rotate90).toBe(0);
+    expect(afterReset.geometry.flipH).toBe(false);
+    expect(afterReset.geometry.vertical).toBeCloseTo(10, 5);
+    expect(afterReset.geometry.horizontal).toBeCloseTo(-6, 5);
+    expect(afterReset.geometry.aspect).toBeCloseTo(0.2, 5);
+    expect(afterReset.lightShape.x).toBeCloseTo(0.25, 5);
+    expect(afterReset.lightShape.y).toBeCloseTo(0.4, 5);
+    expect(afterReset.lightShape.angle).toBeCloseTo(0.3, 5);
+  });
+
   it('resets individual Adjust subsections without affecting other subsections', () => {
     const store = useEditorStore.getState();
     store.mountAnalyzedImage('frame.jpg', MOCK_STATS, MOCK_DIM);

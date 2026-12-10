@@ -6,8 +6,12 @@ export interface RenderTarget {
 /**
  * Dual-scale aspect-preserving FBO ping-pong pyramid for physical halation & clarity:
  * - Near (512px long edge): tight inner emulsion scatter + local luma
- * - Wide (200px long edge): broad outer film-base reflection halo + wide luma
+ * - Wide (160px long edge): broad outer film-base reflection halo + wide luma
  */
+export const BLUR_NEAR_LONG = 512;
+export const BLUR_WIDE_LONG = 160;
+export const BLUR_RGBA8_MAX_HDR = 6.0;
+
 export class BlurPyramid {
   private gl: WebGL2RenderingContext;
   private useHalfFloatFbo = false;
@@ -36,10 +40,15 @@ export class BlurPyramid {
     return Boolean(this.nearA && this.nearB && this.wideA && this.wideB);
   }
 
+  /** RGB packing scale for extract pass (1.0 on RGBA16F; 1/6 on RGBA8 fallback to preserve HDR halation). */
+  public getRgbScale(): number {
+    return this.useHalfFloatFbo ? 1.0 : 1.0 / BLUR_RGBA8_MAX_HDR;
+  }
+
   public ensureSize(imgW: number, imgH: number): void {
     const aspect = imgW / Math.max(1, imgH);
-    const nearLong = 512;
-    const wideLong = 200;
+    const nearLong = BLUR_NEAR_LONG;
+    const wideLong = BLUR_WIDE_LONG;
     const nearW = aspect >= 1 ? nearLong : Math.max(64, Math.round(nearLong * aspect));
     const nearH = aspect >= 1 ? Math.max(64, Math.round(nearLong / aspect)) : nearLong;
     const wideW = aspect >= 1 ? wideLong : Math.max(32, Math.round(wideLong * aspect));

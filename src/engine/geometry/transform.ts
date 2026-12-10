@@ -221,15 +221,22 @@ function applyRadialDistortion(px: number, py: number, k1: number): [number, num
   if (Math.abs(k1) < 1e-5) return [px, py];
   // Normalized radius^2 relative to corner distance (rCorner ~ 0.6..0.707)
   const r2 = (px * px + py * py) * 2.0;
-  const factor = Math.max(0.25, 1 + k1 * r2);
+  // Strictly monotonic for both k1 > 0 and k1 < 0 (matches common.glsl mapGeometryUv)
+  const factor = k1 >= 0 ? 1 + k1 * r2 : 1 / Math.sqrt(1 - 2 * k1 * r2);
   return [px * factor, py * factor];
 }
 
-/** Invert radial distortion p_dist = p * (1 + k1 * 2 * |p|^2) via 4 Newton steps. */
+/** Invert radial distortion exactly for k1 < 0 and via 5 Newton steps for k1 > 0. */
 function invertRadialDistortion(dx: number, dy: number, k1: number): [number, number] {
   if (Math.abs(k1) < 1e-5) return [dx, dy];
   const rDist = Math.hypot(dx, dy);
   if (rDist < 1e-7) return [dx, dy];
+  if (k1 < 0) {
+    // Exact closed-form inverse of y = r / sqrt(1 - 4 * k1 * r^2)
+    const denom = Math.max(1 + 4 * k1 * rDist * rDist, 1e-6);
+    const s = 1 / Math.sqrt(denom);
+    return [dx * s, dy * s];
+  }
   let r = rDist;
   for (let i = 0; i < 5; i++) {
     const f = r * (1 + 2 * k1 * r * r) - rDist;

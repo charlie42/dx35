@@ -393,12 +393,9 @@ export function usePhotoEngine(zoom = 1) {
     store.setExporting(true);
     try {
       const stock = FILM_STOCKS[currentEdit.filmStock];
-      if (stock.hasBakedLut) {
-        const lut = await loadBakedFilmLut(stock.id);
-        engine.setFilmLut(lut, stock.id);
-      }
+      const lut = stock.hasBakedLut ? await loadBakedFilmLut(stock.id) : null;
       const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-      const blob = await engine.exportBlob(currentEdit, mime, 0.96);
+      const blob = await engine.exportBlob(currentEdit, mime, 0.96, lut);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       const base = store.imageName.replace(/\.[^.]+$/, '') || 'dx35-edit';
@@ -431,11 +428,8 @@ export function usePhotoEngine(zoom = 1) {
     store.setExporting(true);
     try {
       const stock = FILM_STOCKS[currentEdit.filmStock];
-      if (stock.hasBakedLut) {
-        const lut = await loadBakedFilmLut(stock.id);
-        engine.setFilmLut(lut, stock.id);
-      }
-      const blob = await engine.exportBlob(currentEdit, 'image/png', 1);
+      const lut = stock.hasBakedLut ? await loadBakedFilmLut(stock.id) : null;
+      const blob = await engine.exportBlob(currentEdit, 'image/png', 1, lut);
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       store.flashToast('Copied image to clipboard');
     } catch (err) {

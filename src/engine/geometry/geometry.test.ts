@@ -116,6 +116,27 @@ describe('Geometry homography and auto-crop math', () => {
     const expanded = refitCropForGeometry({ ...tilted, rotate: 0, crop: small }, 1600, 1000);
     expect(expanded.h).toBeCloseTo(1, 3);
   });
+
+  it('keeps extreme negative lens distortion strictly monotonic with exact inverse at corners', () => {
+    const g: GeometryState = {
+      ...createDefaultGeometryState(),
+      lensDistortion: -0.45,
+    };
+    const t = buildGeometryTransform(g, 1200, 1200);
+    let prevDist = -1;
+    for (let i = 0; i <= 10; i++) {
+      const u = 0.5 + (i / 10) * 0.5;
+      const mapped = rectifiedToOrientedUv(t, u, u)!;
+      expect(mapped).not.toBeNull();
+      const d = Math.hypot(mapped[0] - 0.5, mapped[1] - 0.5);
+      expect(d).toBeGreaterThan(prevDist);
+      prevDist = d;
+    }
+    const cornerRect = orientedToRectifiedUv(t, 0.05, 0.05)!;
+    const cornerBack = rectifiedToOrientedUv(t, cornerRect[0], cornerRect[1])!;
+    expect(cornerBack[0]).toBeCloseTo(0.05, 5);
+    expect(cornerBack[1]).toBeCloseTo(0.05, 5);
+  });
 });
 
 describe('Guided Upright solver', () => {

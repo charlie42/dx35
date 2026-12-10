@@ -1,5 +1,6 @@
 #version 300 es
 precision highp float;
+precision highp sampler2D;
 
 /**
  * Pass 1: Applies the exact pre-shoulder grading pipeline (Restore Dim, WB, Light Shaping,
@@ -33,6 +34,7 @@ uniform float uShapeExposure;
 uniform int uShapeInvert;
 
 uniform vec3 uExtractLumaWeights;
+uniform float uBlurRgbScale;
 
 // Geometry & Crop
 uniform vec4 uCropRect;
@@ -59,11 +61,10 @@ void main() {
     uGeoFlip,
     inBounds
   );
-  if (inBounds < 0.5) {
-    fragColor = vec4(0.0, 0.0, 0.0, 0.0);
-    return;
-  }
   vec2 imgUv = outImgUv;
+  // mapGeometryUv edge-clamps rawUv inside [0, 1]^2, so out-of-bounds pixels inherit
+  // matching edge luminance in alpha (preventing glowing Clarity/Mackie border halos
+  // on rotated or keystone-warped frames) while halation RGB is gated cleanly by inBounds.
   vec3 workingSrgb = texture(uImage, rawUv).rgb;
 
   if (uDimEnabled == 1) {
@@ -96,13 +97,15 @@ void main() {
   lin *= exp2(uExposure + shapeEv);
 
   float linLum = max(luma(lin), 0.0);
-  float pLum = safePow(linLum, 1.0 / 2.2);
+  float maxCh = max(lin.r, max(lin.g, lin.b));
+  float pHi = safePow(max(linLum, maxCh * 0.82), 1.0 / 2.2);
+  float pSh = safePow(mix(linLum, maxCh, 0.30), 1.0 / 2.2);
   if (abs(uHighlights) > 1e-4) {
-    float hiMask = smoothstep(0.45, 0.96, pLum);
+    float hiMask = smoothstep(0.45, 0.96, pHi);
     lin *= exp2(uHighlights * 0.95 * hiMask);
   }
   if (abs(uShadows) > 1e-4) {
-    float shMask = safePow(1.0 - clamp(pLum, 0.0, 1.0), 2.4);
+    float shMask = safePow(1.0 - clamp(pSh, 0.0, 1.0), 2.4);
     lin *= exp2(uShadows * 1.10 * shMask);
   }
 
@@ -111,7 +114,7 @@ void main() {
   float threshLin = pow(clamp(uHalationThreshold, 0.45, 0.96), 2.2);
   float excess = max(peak - threshLin, 0.0) / max(1.0 - threshLin, 0.08);
   float weight = smoothstep(0.0, 1.0, excess) * (0.35 + 1.15 * min(excess, 2.5));
-  vec3 bright = lin * weight;
+  vec3 bright = min(lin * weight, vec3(6.0)) * inBounds * uBlurRgbScale;
 
   // Tone-matched perceptual luminance for zero-DC-offset Mackie adjacency & Clarity
   float extractL = dot(linearToSrgb(clamp(lin, 0.0, 1.0)), uExtractLumaWeights);
