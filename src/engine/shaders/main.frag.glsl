@@ -20,8 +20,19 @@ uniform float uFilmLutSize;
 
 uniform vec2 uResolution;
 uniform vec2 uImageSize;
+uniform vec2 uRawImageSize;
 uniform int uShowOriginal;
+uniform int uShowUnwarpedOriginal;
+uniform float uSplitX;
 uniform float uLookStrength;
+
+// Geometry & Crop
+uniform vec4 uCropRect;
+uniform mat3 uGeoInvMat;
+uniform vec2 uGeoNormSize;
+uniform float uGeoDistortion;
+uniform int uGeoRotate90;
+uniform vec2 uGeoFlip;
 
 // Exact /restore dim treatment uniforms
 uniform int uDimEnabled;
@@ -457,9 +468,43 @@ vec3 sampleLut3D(sampler3D lut, float size, vec3 srgb) {
 
 void main() {
   vec2 imgUv = vec2(vUv.x, 1.0 - vUv.y);
-  vec3 rawOrigSrgb = texture(uImage, imgUv).rgb;
 
-  if (uShowOriginal == 1) {
+  // When comparing original inside Crop mode, show the unwarped oriented frame so perspective fixes compare cleanly
+  if (uShowOriginal == 1 && uShowUnwarpedOriginal == 1) {
+    float origInBounds = 1.0;
+    vec2 origRawUv = mapGeometryUv(
+      imgUv,
+      vec4(0.0, 0.0, 1.0, 1.0),
+      mat3(1.0),
+      uGeoNormSize,
+      0.0,
+      uGeoRotate90,
+      uGeoFlip,
+      origInBounds
+    );
+    fragColor = vec4(texture(uImage, origRawUv).rgb, 1.0);
+    return;
+  }
+
+  float inBounds = 1.0;
+  vec2 rawUv = mapGeometryUv(
+    imgUv,
+    uCropRect,
+    uGeoInvMat,
+    uGeoNormSize,
+    uGeoDistortion,
+    uGeoRotate90,
+    uGeoFlip,
+    inBounds
+  );
+  if (inBounds < 0.5) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+
+  vec3 rawOrigSrgb = texture(uImage, rawUv).rgb;
+
+  if (uShowOriginal == 1 || (uSplitX >= 0.0 && vUv.x < uSplitX)) {
     fragColor = vec4(rawOrigSrgb, 1.0);
     return;
   }
@@ -488,24 +533,36 @@ void main() {
   );
 
   vec3 grainInfo = vec3(0.0);
-  vec2 sampleUv = imgUv;
+  vec2 sampleUv = rawUv;
 
   if (uGrain > 1e-4) {
     grainInfo = physicalFilmGrain(uv35mm, clump, crystalSoftness, highIsoBoost);
 
-    // Grain-driven stochastic edge breakup (negate Y to convert bottom-up vUv offset into top-down imgUv)
+    // Grain-driven stochastic edge breakup in output space, mapped cleanly through geometry warp
     float breakupStrength = uGrain * (0.12 + 0.34 * highIsoBoost) * (uFilmIsBW == 1 ? 1.0 : 0.45);
     vec2 cellStepUv = (1.0 / max(grainFreq, 1.0)) / max(aspectNorm, vec2(0.001));
-    sampleUv = clamp(
+    vec2 jitteredOutUv = clamp(
       imgUv + vec2(grainInfo.y, -grainInfo.z) * cellStepUv * breakupStrength,
       vec2(0.0),
       vec2(1.0)
     );
+    float jInBounds = 1.0;
+    vec2 jRawUv = mapGeometryUv(
+      jitteredOutUv,
+      uCropRect,
+      uGeoInvMat,
+      uGeoNormSize,
+      uGeoDistortion,
+      uGeoRotate90,
+      uGeoFlip,
+      jInBounds
+    );
+    sampleUv = jInBounds > 0.5 ? jRawUv : rawUv;
   }
 
-  // Per-layer optical emulsion MTF scatter (directly controlled by Emulsion Softness slider)
+  // Per-layer optical emulsion MTF scatter (sampled in raw texture space using uRawImageSize)
   float effectiveMtf = clamp(uFilmMtf + highIsoBoost * 0.10 * uGrain, 0.0, 1.0);
-  vec3 sampledSrgb = sampleOpticalEmulsion(uImage, sampleUv, uImageSize, effectiveMtf, uFilmIsBW);
+  vec3 sampledSrgb = sampleOpticalEmulsion(uImage, sampleUv, uRawImageSize, effectiveMtf, uFilmIsBW);
 
   // Exact /restore dim pre-pass (grey-anchor WB -> polychromy/capC desat -> x0.80 dim)
   vec3 workingSrgb = sampledSrgb;
@@ -521,12 +578,13 @@ void main() {
   // 2. White Balance
   lin = applyWhiteBalance(lin, uTemp, uTint);
 
-  // 3. Light Shaping mask
+  // 3. Light Shaping mask (anchored in rectified image space so Crop mode & graded view align)
   float shapeEv = 0.0;
   if (uShapeEnabled == 1) {
     float mask = 0.0;
-    vec2 aspect = vec2(uImageSize.x / max(uImageSize.y, 1.0), 1.0);
-    vec2 d = (imgUv - uShapeCenter) * aspect;
+    vec2 shapeUv = uCropRect.xy + imgUv * uCropRect.zw;
+    vec2 aspect = vec2(uGeoNormSize.x / max(uGeoNormSize.y, 1e-4), 1.0);
+    vec2 d = (shapeUv - uShapeCenter) * aspect;
     if (uShapeType == 0) {
       vec2 dir = vec2(cos(uShapeAngle), sin(uShapeAngle));
       float proj = dot(d, dir);

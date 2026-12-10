@@ -1,10 +1,12 @@
 import type React from 'react';
 import { useEffect, useRef } from 'react';
-import { STUDIO_MODES } from '../../config/controls';
+import { countModifiedAdjustTools, STUDIO_MODES } from '../../config/controls';
 import { useEditorStore } from '../../state/useEditorStore';
+import { type AutoPerspectiveMode, isGeometryModified } from '../../types/geometry';
 import { Keycap } from '../Keycap';
 import { AdjustToolGrid } from './adjust/AdjustToolGrid';
 import { SubControlPanel } from './adjust/SubControlPanel';
+import { CropPanel } from './crop/CropPanel';
 import { EditorialLookGrid } from './presets/EditorialLookGrid';
 import { FilmStockGrid } from './presets/FilmStockGrid';
 import { SavedRecipesSection } from './presets/SavedRecipesSection';
@@ -13,23 +15,36 @@ interface StudioDockProps {
   onImportLut: (file: File) => void;
   onPickReference: () => void;
   onDropReference: (file: File) => void;
+  onAutoPerspective: (mode: AutoPerspectiveMode) => void;
+  onClearAiCache: () => void;
 }
 
 export const StudioDock: React.FC<StudioDockProps> = ({
   onImportLut,
   onPickReference,
   onDropReference,
+  onAutoPerspective,
+  onClearAiCache,
 }) => {
   const lutInputRef = useRef<HTMLInputElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
 
   const mode = useEditorStore((s) => s.focus.mode);
   const adjustTool = useEditorStore((s) => s.focus.adjustTool);
+  const cropParam = useEditorStore((s) => s.focus.cropParam);
+  const editState = useEditorStore((s) => s.history.present);
   const presetCursor = useEditorStore((s) => s.presetCursor);
   const showHints = useEditorStore((s) => s.hintsHeld || s.hintsPinned);
   const setFocus = useEditorStore((s) => s.setFocus);
 
-  const activeScrollKey = mode === 'presets' ? `preset-${presetCursor}` : `adj-${adjustTool}`;
+  const modifiedAdjustCount = countModifiedAdjustTools(editState);
+  const geometryModified = isGeometryModified(editState.geometry);
+  const activeScrollKey =
+    mode === 'presets'
+      ? `preset-${presetCursor}`
+      : mode === 'adjust'
+        ? `adj-${adjustTool}`
+        : `crop-${cropParam}`;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll active tile into view when selection changes
   useEffect(() => {
@@ -42,7 +57,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   }, [activeScrollKey]);
 
   return (
-    <aside className="flex max-h-[46vh] w-full shrink-0 flex-col border-t border-white/15 bg-black md:max-h-none md:w-[356px] md:border-t-0 md:border-l lg:w-[388px]">
+    <aside className="flex max-h-[46vh] w-full shrink-0 flex-col border-t border-white/[0.08] bg-black md:max-h-none md:w-[336px] md:border-t-0 md:border-l lg:w-[364px]">
       <input
         ref={lutInputRef}
         type="file"
@@ -55,10 +70,10 @@ export const StudioDock: React.FC<StudioDockProps> = ({
         }}
       />
 
-      {/* TOP: 2 Clean VSCO Tabs (Presets · Adjust) */}
+      {/* TOP: 3 Minimal Hairline Tabs (Presets · Adjust · Crop) */}
       <nav
         aria-label="Editor sections"
-        className="relative grid h-14 shrink-0 grid-cols-2 border-b border-white/15 bg-black"
+        className="relative grid h-11 shrink-0 grid-cols-3 border-b border-white/[0.08] bg-black"
       >
         {STUDIO_MODES.map((m) => {
           const active = mode === m.id;
@@ -67,13 +82,27 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               key={m.id}
               type="button"
               onClick={() => setFocus({ mode: m.id })}
-              className={`relative flex items-center justify-center bg-black text-[14px] font-semibold tracking-[0.04em] transition-colors ${
-                active ? 'text-white' : 'text-white/40 hover:text-white/80'
+              className={`relative flex items-center justify-center gap-1.5 bg-black text-[12.5px] font-medium tracking-[0.02em] transition-colors duration-150 ${
+                active ? 'text-[#f5f5f5]' : 'text-white/35 hover:text-white/75'
               }`}
             >
               <span>{m.label}</span>
-              {showHints && <Keycap className="absolute top-2 right-2.5 z-20">{m.keyHint}</Keycap>}
-              {active && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-white" />}
+              {m.id === 'adjust' && modifiedAdjustCount > 0 && (
+                <span
+                  className={`font-mono text-[10.5px] tabular-nums ${
+                    active ? 'text-white/55' : 'text-white/25'
+                  }`}
+                >
+                  {modifiedAdjustCount}
+                </span>
+              )}
+              {m.id === 'crop' && geometryModified && (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-white' : 'bg-white/40'}`}
+                />
+              )}
+              {showHints && <Keycap className="absolute top-2 right-2 z-20">{m.keyHint}</Keycap>}
+              {active && <span className="absolute inset-x-0 bottom-0 h-[1.5px] bg-[#f5f5f5]" />}
             </button>
           );
         })}
@@ -90,8 +119,10 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               onDropReference={onDropReference}
             />
           </div>
-        ) : (
+        ) : mode === 'adjust' ? (
           <AdjustToolGrid />
+        ) : (
+          <CropPanel onAutoPerspective={onAutoPerspective} onClearAiCache={onClearAiCache} />
         )}
       </div>
 

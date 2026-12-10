@@ -2,6 +2,8 @@
 
 :root {
   color-scheme: dark;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 * {
@@ -19,13 +21,33 @@ body,
 }
 
 body {
-  font-family:
-    -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui,
-    sans-serif;
-  color: #ffffff;
+  font-family: var(--font-sans);
+  color: #f5f5f5;
   user-select: none;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+code,
+kbd,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+@keyframes dxFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-dx-in {
+  animation: dxFadeIn 130ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .no-scrollbar {
@@ -37,20 +59,20 @@ body {
   display: none;
 }
 
-/* Hairline pure-white-on-black scrollbars */
+/* Whisper-thin monochrome scrollbars */
 ::-webkit-scrollbar {
   width: 3px;
   height: 3px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #000000;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.34);
 }

@@ -193,7 +193,10 @@ export function loadBakedFilmLut(stockId: string): Promise<Lut3D> {
   if (existing) return existing;
 
   const promise = (async () => {
-    const res = await fetch(`/luts/${stockId}.bin`);
+    const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+      ? import.meta.env.BASE_URL
+      : `${import.meta.env.BASE_URL}/`;
+    const res = await fetch(`${baseUrl}luts/${stockId}.bin`);
     if (!res.ok) throw new Error(`Failed to fetch film LUT ${stockId}.bin (${res.status})`);
     const buf = new Uint8Array(await res.arrayBuffer());
     const size = 33;

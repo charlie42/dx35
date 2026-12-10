@@ -1,5 +1,10 @@
 import { type EditState, type FilmStockId, HSL_BAND_ORDER, type Lut3D } from '../types/editor';
 import { FILM_STOCKS } from './filmStocks';
+import {
+  buildGeometryTransform,
+  type GeometryTransform,
+  getOutputDimensions,
+} from './geometry/transform';
 import { BlurPyramid } from './gl/blurPyramid';
 import { createProgram } from './gl/program';
 import {
@@ -74,6 +79,9 @@ export class WebGLPhotoEngine {
   private lastFilmLut: { lut: Lut3D; stockId: FilmStockId } | null = null;
   private lastRenderState: EditState | null = null;
   private lastShowOriginal = false;
+  private lastSplitX = -1;
+  private lastApplyCrop = true;
+  private lastShowUnwarpedOriginal = false;
 
   // Preallocated buffer for 8-band HSL uniform upload
   private readonly hslFlat = new Float32Array(8 * 3);
@@ -100,7 +108,15 @@ export class WebGLPhotoEngine {
     if (this.lastCustomLut) this.setLut(this.lastCustomLut);
     if (this.lastFilmLut) this.setFilmLut(this.lastFilmLut.lut, this.lastFilmLut.stockId);
     if (this.lastRenderState) {
-      this.render(this.lastRenderState, this.lastShowOriginal);
+      this.render(
+        this.lastRenderState,
+        this.lastShowOriginal,
+        undefined,
+        undefined,
+        this.lastSplitX,
+        this.lastApplyCrop,
+        this.lastShowUnwarpedOriginal
+      );
     }
     this.callbacks.onContextRestored?.();
   };
@@ -136,6 +152,21 @@ export class WebGLPhotoEngine {
     this.blurLoc = getBlurUniforms(gl, this.blurProg);
     this.mainLoc = getMainUniforms(gl, this.mainProg);
     this.dummyLutTex = createIdentityLut3D(gl);
+  }
+
+  public getImageSize(): { width: number; height: number } {
+    return { width: this.imgWidth, height: this.imgHeight };
+  }
+
+  public getMaxRenderDim(): number {
+    if (this.contextLost) return 4096;
+    const gl = this.gl;
+    const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
+    const maxRb = (gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number) || maxTex;
+    const maxViewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
+    return maxViewport
+      ? Math.min(maxTex, maxRb, maxViewport[0], maxViewport[1])
+      : Math.min(maxTex, maxRb);
   }
 
   public setImage(source: ImageSource): void {
@@ -185,12 +216,16 @@ export class WebGLPhotoEngine {
     this.filmLutStockId = stockId;
   }
 
-  private deriveRenderParams(state: EditState, showOriginal: boolean): DerivedRenderParams {
+  private deriveRenderParams(
+    state: EditState,
+    showOriginal: boolean,
+    filmLutOverride?: { tex: WebGLTexture; size: number; stockId: FilmStockId } | null
+  ): DerivedRenderParams {
     const stock = FILM_STOCKS[state.filmStock];
+    const activeFilmTex = filmLutOverride ? filmLutOverride.tex : this.filmLutTex;
+    const activeFilmStockId = filmLutOverride ? filmLutOverride.stockId : this.filmLutStockId;
     const hasFilm =
-      state.filmStock !== 'none' &&
-      this.filmLutTex !== null &&
-      this.filmLutStockId === state.filmStock;
+      state.filmStock !== 'none' && activeFilmTex !== null && activeFilmStockId === state.filmStock;
     const effectiveFilmStrength = hasFilm ? state.filmStrength : 0;
     const filmActive = hasFilm && effectiveFilmStrength > 1e-4;
 
@@ -253,8 +288,16 @@ export class WebGLPhotoEngine {
     };
   }
 
-  private runBlurPyramidPasses(state: EditState, params: DerivedRenderParams): void {
+  private runBlurPyramidPasses(
+    state: EditState,
+    params: DerivedRenderParams,
+    geo: GeometryTransform,
+    cropRect: [number, number, number, number],
+    effWidth: number,
+    effHeight: number
+  ): void {
     const gl = this.gl;
+    this.pyramid.ensureSize(effWidth, effHeight);
     const { nearA, nearB, wideA, wideB, nearW, nearH, wideW, wideH } = this.pyramid;
     if (!nearA || !nearB || !wideA || !wideB || !this.imageTex) return;
 
@@ -266,7 +309,13 @@ export class WebGLPhotoEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.imageTex);
     gl.uniform1i(el.uImage, 0);
-    gl.uniform2f(el.uImageSize, this.imgWidth, this.imgHeight);
+    gl.uniform2f(el.uImageSize, effWidth, effHeight);
+    gl.uniform4f(el.uCropRect, cropRect[0], cropRect[1], cropRect[2], cropRect[3]);
+    gl.uniformMatrix3fv(el.uGeoInvMat, false, geo.invColMajor);
+    gl.uniform2f(el.uGeoNormSize, geo.normW, geo.normH);
+    gl.uniform1f(el.uGeoDistortion, geo.lensDistortion);
+    gl.uniform1i(el.uGeoRotate90, geo.rotate90);
+    gl.uniform2f(el.uGeoFlip, geo.flipH ? 1 : 0, geo.flipV ? 1 : 0);
     gl.uniform1f(el.uHalationThreshold, state.halationThreshold);
     gl.uniform1f(el.uExposure, state.exposure);
     gl.uniform1f(el.uHighlights, state.highlights);
@@ -344,41 +393,32 @@ export class WebGLPhotoEngine {
     }
   }
 
-  public render(
+  private drawToTarget(
     state: EditState,
-    showOriginal = false,
-    targetWidth?: number,
-    targetHeight?: number
+    fbo: WebGLFramebuffer | null,
+    drawW: number,
+    drawH: number,
+    showOriginal: boolean,
+    splitX: number,
+    applyCrop = true,
+    showUnwarpedOriginal = false,
+    filmLutOverride?: { tex: WebGLTexture; size: number; stockId: FilmStockId } | null
   ): void {
-    this.lastRenderState = state;
-    this.lastShowOriginal = showOriginal;
-    if (this.contextLost || !this.imageTex || !this.pyramid.isReady()) {
-      return;
-    }
-
     const gl = this.gl;
-    const outW = targetWidth ?? this.canvas.width;
-    const outH = targetHeight ?? this.canvas.height;
-    if (this.canvas.width !== outW || this.canvas.height !== outH) {
-      this.canvas.width = outW;
-      this.canvas.height = outH;
-    }
-
-    // Use the actual allocated WebGL drawing buffer dimensions so browser-side buffer clamps
-    // never render a cropped bottom-left slice.
-    const drawW = gl.drawingBufferWidth;
-    const drawH = gl.drawingBufferHeight;
-    if (drawW <= 0 || drawH <= 0) return;
-
-    const params = this.deriveRenderParams(state, showOriginal);
+    const params = this.deriveRenderParams(state, showOriginal, filmLutOverride);
+    const geo = buildGeometryTransform(state.geometry, this.imgWidth, this.imgHeight);
+    const cropRect: [number, number, number, number] = applyCrop
+      ? [state.geometry.crop.x, state.geometry.crop.y, state.geometry.crop.w, state.geometry.crop.h]
+      : [0, 0, 1, 1];
+    const effDims = getOutputDimensions(this.imgWidth, this.imgHeight, state.geometry, applyCrop);
     gl.bindVertexArray(this.vao);
 
     if (params.needsBlurPyramids) {
-      this.runBlurPyramidPasses(state, params);
+      this.runBlurPyramidPasses(state, params, geo, cropRect, effDims.width, effDims.height);
     }
 
     // Pass 3: Main Physical Film Emulation & Grading Shader
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, drawW, drawH);
     gl.useProgram(this.mainProg);
     const ml = this.mainLoc;
@@ -411,20 +451,32 @@ export class WebGLPhotoEngine {
       this.lutDomainMax[2]
     );
 
+    const boundFilmTex = filmLutOverride ? filmLutOverride.tex : this.filmLutTex;
+    const boundFilmSize = filmLutOverride ? filmLutOverride.size : this.filmLutSize;
     gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_3D, params.hasFilm ? this.filmLutTex : this.dummyLutTex);
+    gl.bindTexture(gl.TEXTURE_3D, params.hasFilm ? boundFilmTex : this.dummyLutTex);
     gl.uniform1i(ml.uFilmLut, 3);
     gl.uniform1i(ml.uHasFilmLut, params.hasFilm ? 1 : 0);
-    gl.uniform1f(ml.uFilmLutSize, params.hasFilm ? this.filmLutSize : 2);
+    gl.uniform1f(ml.uFilmLutSize, params.hasFilm ? boundFilmSize : 2);
 
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, this.pyramid.wideA!.tex);
     gl.uniform1i(ml.uBlurWide, 4);
 
     gl.uniform2f(ml.uResolution, drawW, drawH);
-    gl.uniform2f(ml.uImageSize, this.imgWidth, this.imgHeight);
+    gl.uniform2f(ml.uImageSize, effDims.width, effDims.height);
+    gl.uniform2f(ml.uRawImageSize, this.imgWidth, this.imgHeight);
     gl.uniform1i(ml.uShowOriginal, showOriginal ? 1 : 0);
+    gl.uniform1i(ml.uShowUnwarpedOriginal, showUnwarpedOriginal ? 1 : 0);
+    gl.uniform1f(ml.uSplitX, splitX);
     gl.uniform1f(ml.uLookStrength, state.lookStrength);
+
+    gl.uniform4f(ml.uCropRect, cropRect[0], cropRect[1], cropRect[2], cropRect[3]);
+    gl.uniformMatrix3fv(ml.uGeoInvMat, false, geo.invColMajor);
+    gl.uniform2f(ml.uGeoNormSize, geo.normW, geo.normH);
+    gl.uniform1f(ml.uGeoDistortion, geo.lensDistortion);
+    gl.uniform1i(ml.uGeoRotate90, geo.rotate90);
+    gl.uniform2f(ml.uGeoFlip, geo.flipH ? 1 : 0, geo.flipV ? 1 : 0);
 
     gl.uniform1i(ml.uDimEnabled, params.dimActive ? 1 : 0);
     gl.uniform3f(ml.uDimGains, params.dimGains[0], params.dimGains[1], params.dimGains[2]);
@@ -504,6 +556,123 @@ export class WebGLPhotoEngine {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  public render(
+    state: EditState,
+    showOriginal = false,
+    targetWidth?: number,
+    targetHeight?: number,
+    splitX = -1,
+    applyCrop = true,
+    showUnwarpedOriginal = false
+  ): void {
+    this.lastRenderState = state;
+    this.lastShowOriginal = showOriginal;
+    this.lastSplitX = splitX;
+    this.lastApplyCrop = applyCrop;
+    this.lastShowUnwarpedOriginal = showUnwarpedOriginal;
+    if (this.contextLost || !this.imageTex || !this.pyramid.isReady()) {
+      return;
+    }
+
+    const gl = this.gl;
+    const outW = targetWidth ?? this.canvas.width;
+    const outH = targetHeight ?? this.canvas.height;
+    if (this.canvas.width !== outW || this.canvas.height !== outH) {
+      this.canvas.width = outW;
+      this.canvas.height = outH;
+    }
+
+    // Use the actual allocated WebGL drawing buffer dimensions so browser-side buffer clamps
+    // never render a cropped bottom-left slice.
+    const drawW = gl.drawingBufferWidth;
+    const drawH = gl.drawingBufferHeight;
+    if (drawW <= 0 || drawH <= 0) return;
+
+    this.drawToTarget(
+      state,
+      null,
+      drawW,
+      drawH,
+      showOriginal,
+      splitX,
+      applyCrop,
+      showUnwarpedOriginal
+    );
+  }
+
+  /**
+   * Renders a small graded preview thumbnail into an offscreen FBO without resizing or
+   * disturbing the live preview canvas.
+   */
+  public renderThumbnailDataUrl(
+    state: EditState,
+    filmLut: Lut3D | null = null,
+    maxDim = 160
+  ): string | null {
+    if (this.contextLost || !this.imageTex || !this.pyramid.isReady()) return null;
+
+    const gl = this.gl;
+    const thumbDims = getOutputDimensions(this.imgWidth, this.imgHeight, state.geometry, true);
+    const scale = Math.min(1, maxDim / Math.max(thumbDims.width, thumbDims.height));
+    const w = Math.max(2, Math.round(thumbDims.width * scale));
+    const h = Math.max(2, Math.round(thumbDims.height * scale));
+
+    const tex = gl.createTexture();
+    const fbo = gl.createFramebuffer();
+    if (!tex || !fbo) return null;
+
+    let tempFilmTex: WebGLTexture | null = null;
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        return null;
+      }
+
+      let filmOverride: { tex: WebGLTexture; size: number; stockId: FilmStockId } | null = null;
+      if (filmLut && state.filmStock !== 'none') {
+        tempFilmTex = uploadLut3DTexture(gl, filmLut, gl.TEXTURE3, false);
+        filmOverride = { tex: tempFilmTex, size: filmLut.size, stockId: state.filmStock };
+      }
+
+      this.drawToTarget(state, fbo, w, h, false, -1, true, false, filmOverride);
+
+      const pixels = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = w;
+      outCanvas.height = h;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return null;
+
+      // WebGL readPixels is bottom-up; flip rows cleanly into 2D ImageData
+      const imgData = ctx.createImageData(w, h);
+      const rowBytes = w * 4;
+      for (let y = 0; y < h; y++) {
+        const srcRow = (h - 1 - y) * rowBytes;
+        const dstRow = y * rowBytes;
+        imgData.data.set(pixels.subarray(srcRow, srcRow + rowBytes), dstRow);
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return outCanvas.toDataURL('image/jpeg', 0.82);
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (tempFilmTex) gl.deleteTexture(tempFilmTex);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+    }
+  }
+
   public exportBlob(
     state: EditState,
     mimeType: 'image/png' | 'image/jpeg' = 'image/jpeg',
@@ -513,28 +682,35 @@ export class WebGLPhotoEngine {
       return Promise.reject(new Error('WebGL context is currently lost.'));
     }
     const gl = this.gl;
-    const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
-    const maxRb = (gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number) || maxTex;
-    const maxViewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
-    const maxDim = maxViewport
-      ? Math.min(maxTex, maxRb, maxViewport[0], maxViewport[1])
-      : Math.min(maxTex, maxRb);
-    const scale = Math.min(1, maxDim / Math.max(this.imgWidth, this.imgHeight));
-    const exportW = Math.max(1, Math.round(this.imgWidth * scale));
-    const exportH = Math.max(1, Math.round(this.imgHeight * scale));
+    const maxDim = this.getMaxRenderDim();
+    const outDims = getOutputDimensions(this.imgWidth, this.imgHeight, state.geometry, true);
+    const scale = Math.min(1, maxDim / Math.max(outDims.width, outDims.height));
+    const exportW = Math.max(1, Math.round(outDims.width * scale));
+    const exportH = Math.max(1, Math.round(outDims.height * scale));
 
     const prevW = this.canvas.width;
     const prevH = this.canvas.height;
     const prevState = this.lastRenderState ?? state;
     const prevShowOriginal = this.lastShowOriginal;
+    const prevSplitX = this.lastSplitX;
+    const prevApplyCrop = this.lastApplyCrop;
+    const prevShowUnwarped = this.lastShowUnwarpedOriginal;
 
     // Render full-res frame, synchronously snapshot to an offscreen 2D canvas sized to the
     // actual allocated WebGL drawing buffer, and immediately restore the live preview canvas.
-    this.render(state, false, exportW, exportH);
+    this.render(state, false, exportW, exportH, -1, true, false);
     const actualW = gl.drawingBufferWidth;
     const actualH = gl.drawingBufferHeight;
     if (actualW <= 0 || actualH <= 0) {
-      this.render(prevState, prevShowOriginal, prevW, prevH);
+      this.render(
+        prevState,
+        prevShowOriginal,
+        prevW,
+        prevH,
+        prevSplitX,
+        prevApplyCrop,
+        prevShowUnwarped
+      );
       return Promise.reject(new Error('WebGL drawing buffer allocation failed.'));
     }
 
@@ -543,11 +719,27 @@ export class WebGLPhotoEngine {
     offscreen.height = actualH;
     const ctx = offscreen.getContext('2d');
     if (!ctx) {
-      this.render(prevState, prevShowOriginal, prevW, prevH);
+      this.render(
+        prevState,
+        prevShowOriginal,
+        prevW,
+        prevH,
+        prevSplitX,
+        prevApplyCrop,
+        prevShowUnwarped
+      );
       return Promise.reject(new Error('Failed to create export canvas.'));
     }
     ctx.drawImage(this.canvas, 0, 0, actualW, actualH);
-    this.render(prevState, prevShowOriginal, prevW, prevH);
+    this.render(
+      prevState,
+      prevShowOriginal,
+      prevW,
+      prevH,
+      prevSplitX,
+      prevApplyCrop,
+      prevShowUnwarped
+    );
 
     return new Promise((resolve, reject) => {
       offscreen.toBlob(

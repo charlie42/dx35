@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef } from 'react';
 import {
   ADJUST_TOOLS,
+  CROP_PARAMS,
   EDITORIAL_LOOK_IDS,
   GRAIN_PARAMS,
   getAvailableFilmParams,
@@ -19,6 +20,9 @@ interface KeyboardShortcutsOptions {
   stageRef: RefObject<HTMLDivElement | null>;
   openPhotoFile: (file: File) => Promise<boolean>;
   triggerReferencePicker: () => void;
+  onToggleZoom?: () => void;
+  onCopyClipboard?: () => void;
+  onToggleExportMenu?: () => void;
   onEscape?: () => void;
 }
 
@@ -49,11 +53,28 @@ export function useKeyboardShortcuts({
   stageRef,
   openPhotoFile,
   triggerReferencePicker,
+  onToggleZoom,
+  onCopyClipboard,
+  onToggleExportMenu,
   onEscape,
 }: KeyboardShortcutsOptions): void {
   const lastKeyHistoryTsRef = useRef(0);
-  const callbacksRef = useRef({ openPhotoFile, triggerReferencePicker, onEscape });
-  callbacksRef.current = { openPhotoFile, triggerReferencePicker, onEscape };
+  const callbacksRef = useRef({
+    openPhotoFile,
+    triggerReferencePicker,
+    onToggleZoom,
+    onCopyClipboard,
+    onToggleExportMenu,
+    onEscape,
+  });
+  callbacksRef.current = {
+    openPhotoFile,
+    triggerReferencePicker,
+    onToggleZoom,
+    onCopyClipboard,
+    onToggleExportMenu,
+    onEscape,
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -65,6 +86,10 @@ export function useKeyboardShortcuts({
       if (e.key === 'Escape') {
         if (isTextInput) {
           target.blur();
+          return;
+        }
+        if (store.guidedMode) {
+          store.setGuidedMode(false);
           return;
         }
         store.setEyedropperActive(false);
@@ -104,6 +129,20 @@ export function useKeyboardShortcuts({
 
       if (!store.hasImage) return;
 
+      // Copy graded image to clipboard (Cmd/Ctrl + Shift + C)
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        callbacksRef.current.onCopyClipboard?.();
+        return;
+      }
+
+      // Toggle export menu (Cmd/Ctrl + E)
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        callbacksRef.current.onToggleExportMenu?.();
+        return;
+      }
+
       // Never hijack browser/OS shortcuts like Cmd/Ctrl + 0/=/- or Alt/Cmd + ArrowLeft
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -114,7 +153,22 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      // Direct 1-2 mode switching (Presets · Adjust)
+      // Backslash toggles live before/after split curtain (outside Crop mode)
+      if (e.key === '\\') {
+        if (store.focus.mode === 'crop') return;
+        e.preventDefault();
+        store.toggleSplitCompare();
+        return;
+      }
+
+      // Z toggles Fit <-> 2x grain inspection zoom
+      if (e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        callbacksRef.current.onToggleZoom?.();
+        return;
+      }
+
+      // Direct 1-2-3 mode switching (Presets · Adjust · Crop)
       if (e.key === '1') {
         e.preventDefault();
         blurFocusedButton();
@@ -125,6 +179,19 @@ export function useKeyboardShortcuts({
         e.preventDefault();
         blurFocusedButton();
         store.setFocus({ mode: 'adjust' });
+        return;
+      }
+      if (e.key === '3' || e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        blurFocusedButton();
+        store.setFocus({ mode: 'crop' });
+        return;
+      }
+
+      // G toggles Guided Upright inside Crop mode
+      if (e.key.toLowerCase() === 'g' && store.focus.mode === 'crop') {
+        e.preventDefault();
+        store.toggleGuidedMode();
         return;
       }
 
@@ -176,6 +243,13 @@ export function useKeyboardShortcuts({
           store.setFocus({ adjustTool: ADJUST_TOOLS[nextIdx].id });
           return;
         }
+
+        if (focus.mode === 'crop') {
+          const idx = CROP_PARAMS.findIndex((p) => p.id === focus.cropParam);
+          const nextIdx = Math.max(0, Math.min(CROP_PARAMS.length - 1, idx + dir));
+          store.setFocus({ cropParam: CROP_PARAMS[nextIdx].id });
+          return;
+        }
       }
 
       // Up / Down arrows (or - / +) adjust the active scrubber value
@@ -198,11 +272,21 @@ export function useKeyboardShortcuts({
         const delta = (e.shiftKey ? control.fineStep : control.keyStep) * dir;
         const nextVal = snapValue(control.value + delta, control.min, control.max, control.step);
         store.updateEditState((prev) => control.apply(prev, nextVal));
+        const formatted = control.format
+          ? control.format(nextVal)
+          : `${nextVal > 0 && control.min < 0 ? '+' : ''}${Math.round(nextVal * 100)}`;
+        const hudLabel = control.contextLabel
+          ? `${control.contextLabel} · ${control.label}`
+          : control.label;
+        const span = control.max - control.min || 1;
+        const pct = ((nextVal - control.min) / span) * 100;
+        const defaultPct = ((control.defaultValue - control.min) / span) * 100;
+        store.flashScrubHud(hudLabel, formatted, pct, defaultPct);
         return;
       }
 
-      // Backspace or 0 resets the active control
-      if (e.key === 'Backspace' || e.key === '0') {
+      // R (or Backspace / 0) resets the active control
+      if (e.key.toLowerCase() === 'r' || e.key === 'Backspace' || e.key === '0') {
         const control = resolveActiveControl(editState, focus);
         if (!control) return;
         e.preventDefault();

@@ -73,22 +73,24 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
   };
 
   return (
-    <div className="border-t border-white/15 pt-4">
-      <div className="mb-3 flex items-center justify-between">
-        <span className="text-[12px] font-medium text-white/50">Saved & Match</span>
+    <div className="border-t border-white/[0.08] pt-4">
+      <div className="mb-2.5 flex items-baseline justify-between">
+        <span className="font-mono text-[10px] font-medium tracking-[0.12em] text-white/40 uppercase">
+          Saved &amp; Match
+        </span>
         <button
           type="button"
           onClick={() => setSavingOpen((v) => !v)}
-          className="flex items-center gap-1.5 text-[12px] font-semibold text-white/75 transition-colors hover:text-white"
+          className="flex items-center gap-1 text-[11.5px] font-medium text-white/55 transition-colors duration-150 hover:text-white"
         >
           {savedFlash ? (
             <>
-              <Check className="h-3.5 w-3.5" />
+              <Check className="h-3 w-3" />
               <span>Saved</span>
             </>
           ) : (
             <>
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3 w-3" />
               <span>Save Current</span>
             </>
           )}
@@ -96,7 +98,7 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
       </div>
 
       {savingOpen && (
-        <form onSubmit={handleSaveSubmit} className="mb-4 flex items-center gap-2">
+        <form onSubmit={handleSaveSubmit} className="animate-dx-in mb-3 flex items-center gap-1.5">
           <input
             ref={saveInputRef}
             type="text"
@@ -109,20 +111,20 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
               }
             }}
             placeholder="Preset name…"
-            className="h-11 min-w-0 flex-1 border border-white/30 bg-black px-3 text-[13px] text-white placeholder-white/40 focus:border-white focus:outline-none"
+            className="h-8 min-w-0 flex-1 rounded-[2px] border border-white/[0.16] bg-black px-2.5 text-[12px] text-white placeholder-white/30 transition-colors focus:border-white/50 focus:outline-none"
           />
           <button
             type="submit"
             disabled={!recipeName.trim()}
-            className="flex h-11 shrink-0 items-center gap-1.5 border border-white bg-white px-4 text-[13px] font-semibold text-black disabled:border-white/15 disabled:bg-black disabled:text-white/25"
+            className="flex h-8 shrink-0 items-center gap-1.5 rounded-[2px] bg-[#f5f5f5] px-3 text-[12px] font-medium text-black transition-colors hover:bg-white disabled:bg-white/[0.08] disabled:text-white/25"
           >
-            <BookmarkPlus className="h-4 w-4" />
+            <BookmarkPlus className="h-3.5 w-3.5" />
             <span>Save</span>
           </button>
         </form>
       )}
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-3 gap-2.5">
         {/* Match Reference Photo square tile */}
         <div
           role="button"
@@ -164,15 +166,15 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
               onDropReference(file);
             }
           }}
-          className="group flex cursor-pointer flex-col text-left"
+          className="group flex cursor-pointer flex-col text-left focus-visible:outline-none"
         >
           <div
-            className={`relative flex aspect-square w-full items-center justify-center overflow-hidden border transition-all ${
+            className={`relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-[2px] border transition-all duration-150 ${
               isDraggingRef || activeLook === 'reference'
-                ? 'border-white ring-2 ring-white ring-offset-2 ring-offset-black'
+                ? 'border-white ring-[1.5px] ring-white ring-offset-2 ring-offset-black'
                 : presetCursor === matchIdx
-                  ? 'border-white/70 ring-1 ring-white/60 ring-offset-2 ring-offset-black'
-                  : 'border-dashed border-white/30 bg-black group-hover:border-white'
+                  ? 'border-white/50 ring-1 ring-white/45 ring-offset-2 ring-offset-black'
+                  : 'border-dashed border-white/[0.15] bg-black group-hover:border-white/40 group-hover:bg-white/[0.03]'
             }`}
           >
             {showHints && presetCursor === matchIdx && (
@@ -185,16 +187,16 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
               <img src={refThumbUrl} alt="Reference" className="h-full w-full object-cover" />
             ) : (
               <ImagePlus
-                className="h-6 w-6 text-white/60 group-hover:text-white"
-                strokeWidth={1.6}
+                className="h-4 w-4 text-white/45 transition-colors group-hover:text-white"
+                strokeWidth={1.5}
               />
             )}
           </div>
           <span
-            className={`mt-2 truncate text-[13px] font-medium ${
+            className={`mt-1.5 truncate text-[11.5px] font-normal transition-colors ${
               presetCursor === matchIdx || activeLook === 'reference'
-                ? 'text-white'
-                : 'text-white/55 group-hover:text-white/90'
+                ? 'text-[#f5f5f5]'
+                : 'text-white/45 group-hover:text-white/85'
             }`}
           >
             {refThumbUrl ? 'Matched' : 'Match'}
@@ -222,13 +224,13 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
                   setFocus({ presetControl: 'look' });
                   applyRecipe(recipe);
                 }}
-                className="flex flex-col text-left"
+                className="flex flex-col text-left focus-visible:outline-none"
               >
                 <div
-                  className={`relative flex aspect-square w-full items-center justify-center border transition-all ${
+                  className={`relative flex aspect-square w-full items-center justify-center rounded-[2px] border transition-all duration-150 ${
                     isCursor
-                      ? 'border-white bg-white text-black ring-1 ring-white/60 ring-offset-2 ring-offset-black'
-                      : 'border-white/30 bg-black text-white group-hover:border-white'
+                      ? 'border-white bg-[#f5f5f5] text-black ring-1 ring-white/45 ring-offset-2 ring-offset-black'
+                      : 'border-white/[0.12] bg-white/[0.02] text-white/85 group-hover:border-white/35 group-hover:bg-white/[0.05]'
                   }`}
                 >
                   {showHints && isCursor && (
@@ -237,13 +239,13 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
                       <Keycap className="absolute top-1.5 right-1.5 z-20">↵</Keycap>
                     </>
                   )}
-                  <span className="font-mono text-[18px] font-semibold tracking-[0.04em]">
+                  <span className="font-mono text-[15px] font-medium tracking-[0.06em]">
                     {stockCode}
                   </span>
                 </div>
                 <span
-                  className={`mt-2 truncate text-[13px] font-medium ${
-                    isCursor ? 'text-white' : 'text-white/55 group-hover:text-white/90'
+                  className={`mt-1.5 truncate text-[11.5px] font-normal transition-colors ${
+                    isCursor ? 'text-[#f5f5f5]' : 'text-white/45 group-hover:text-white/85'
                   }`}
                 >
                   {recipe.name}
@@ -258,9 +260,9 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
                 }}
                 title="Delete saved preset"
                 aria-label={`Delete ${recipe.name}`}
-                className="absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center bg-black/80 text-white/60 opacity-0 transition-opacity hover:bg-white hover:text-black group-hover:opacity-100 focus-visible:opacity-100"
+                className="absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-[2px] bg-black/85 text-white/55 opacity-0 transition-all hover:bg-white hover:text-black group-hover:opacity-100 focus-visible:opacity-100"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3 w-3" />
               </button>
             </div>
           );
@@ -268,13 +270,13 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
       </div>
 
       {refStats && (
-        <div className="mt-3 flex items-center justify-between gap-2 border border-white/20 bg-black px-3 py-2">
-          <span className="min-w-0 truncate text-[12px] font-medium text-white/80">{refName}</span>
-          <div className="flex shrink-0 items-center gap-1.5">
+        <div className="mt-3 flex items-center justify-between gap-2 rounded-[2px] border border-white/[0.1] bg-white/[0.02] px-2.5 py-1.5">
+          <span className="min-w-0 truncate text-[11.5px] text-white/70">{refName}</span>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={reapplyReference}
-              className="h-8 border border-white/30 bg-black px-2.5 text-[12px] font-semibold text-white hover:bg-white hover:text-black"
+              className="h-6 rounded-[2px] border border-white/[0.18] bg-black px-2 text-[11px] font-medium text-white/85 transition-colors hover:bg-[#f5f5f5] hover:text-black"
             >
               Apply
             </button>
@@ -282,9 +284,9 @@ export const SavedRecipesSection: React.FC<SavedRecipesSectionProps> = ({
               type="button"
               onClick={clearReference}
               title="Clear reference"
-              className="flex h-8 w-8 items-center justify-center text-white/55 hover:text-white"
+              className="flex h-6 w-6 items-center justify-center rounded-[2px] text-white/45 transition-colors hover:text-white"
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>

@@ -21,15 +21,20 @@ DX35 models real 35mm film color science, subtractive OKLab color density, physi
 
 | Key | Action |
 | --- | --- |
+| `Scroll` or `Drag ↕` on photo | Adjust the active slider directly on the image (`Shift` for fine precision) |
 | `1` / `2` or `Tab` | Switch between **Presets** and **Adjust** |
 | `←` / `→` | Move across the active preset or adjust grid |
 | `↑` / `↓` or `-` / `+` | Adjust the active vertical scrubber (`Shift` for fine steps) |
 | `Enter` | Apply highlighted editorial look / recipe, or cycle tool sub-controls |
-| `Backspace` or `0` | Reset active control |
+| `R` (or `Backspace` / `0`) | Reset active slider |
 | Hold `Space` | Compare with original |
+| `\` | Toggle live before/after split curtain |
+| `Z` (or double-click photo) | Toggle Fit / 2× zoom (`⌘/Ctrl + Scroll` or pinch for continuous zoom) |
 | `⌘Z` / `⌘⇧Z` (or `Ctrl`) | Undo / Redo |
+| `⌘⇧C` (or `Ctrl+Shift+C`) | Copy graded image to clipboard |
+| `⌘E` (or `Ctrl+E`) | Open Export menu |
 | `⌘V` (or `Ctrl+V`) | Paste image from clipboard |
-| Hold `Alt` or press `?` | Show / pin inline shortcut keycaps |
+| Hold `Alt` or press `?` | Show / pin inline shortcut keycaps & legend |
 
 ---
 

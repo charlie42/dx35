@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createInitialFocusState } from '../config/controls';
+import {
+  ADJUST_TOOL_GROUPS,
+  ADJUST_TOOLS,
+  countModifiedAdjustTools,
+  createInitialFocusState,
+  hasAnyEdits,
+  resolveActiveControl,
+} from '../config/controls';
 import type { DimSolution } from '../engine/restoreDim';
 import type { ImageStats, Lut3D } from '../types/editor';
 import { createInitialHistory } from './history';
@@ -54,13 +61,21 @@ function resetStore() {
     focus: createInitialFocusState(),
     presetCursor: 0,
     showOriginal: false,
+    splitCompare: false,
+    splitPosition: 0.5,
     eyedropperActive: false,
+    guidedMode: false,
+    perspectiveEngine: 'hybrid',
+    aiModelStatus: { state: 'idle', cached: false },
+    autoPerspectiveMode: null,
     hintsHeld: false,
     hintsPinned: false,
     toast: null,
+    scrubHud: null,
     exporting: false,
     webglError: null,
     contextLost: false,
+    presetThumbnails: {},
     refThumbUrl: null,
     refName: null,
     refStats: null,
@@ -185,5 +200,128 @@ describe('useEditorStore', () => {
     expect(afterBanner.focus.mode).toBe('presets');
     expect(afterBanner.focus.presetControl).toBe('film');
     expect(afterBanner.presetCursor).toBeLessThan(13);
+  });
+
+  it('supports split-curtain comparison, per-tool reset with undo, and edit counts', () => {
+    const store = useEditorStore.getState();
+    store.mountAnalyzedImage('frame.jpg', MOCK_STATS, MOCK_DIM);
+
+    expect(hasAnyEdits(useEditorStore.getState().history.present)).toBe(false);
+    expect(countModifiedAdjustTools(useEditorStore.getState().history.present)).toBe(0);
+
+    // Split curtain toggles and clamps cleanly
+    store.toggleSplitCompare();
+    expect(useEditorStore.getState().splitCompare).toBe(true);
+    store.setSplitPosition(1.5);
+    expect(useEditorStore.getState().splitPosition).toBe(0.98);
+    store.setSplitPosition(-0.5);
+    expect(useEditorStore.getState().splitPosition).toBe(0.02);
+
+    // Modify multiple tools and verify counts + single-tool reset + undo
+    store.updateEditState((p) => ({
+      ...p,
+      exposure: 0.6,
+      grain: 0.45,
+      grainSize: 2.0,
+      shadowTone: { hue: 210, amount: 0.3 },
+    }));
+    expect(countModifiedAdjustTools(useEditorStore.getState().history.present)).toBe(3);
+    expect(hasAnyEdits(useEditorStore.getState().history.present)).toBe(true);
+
+    store.resetAdjustTool('grain');
+    const afterReset = useEditorStore.getState().history.present;
+    expect(afterReset.grain).toBe(0);
+    expect(afterReset.grainSize).toBe(1.0);
+    expect(afterReset.exposure).toBe(0.6);
+    expect(countModifiedAdjustTools(afterReset)).toBe(2);
+
+    store.undo();
+    expect(useEditorStore.getState().history.present.grain).toBe(0.45);
+  });
+
+  it('groups all 24 adjust tools cleanly and provides spectrum/context metadata', () => {
+    const grouped = ADJUST_TOOL_GROUPS.flatMap((g) => g.tools);
+    expect(grouped).toHaveLength(24);
+    expect(grouped.map((t) => t.id)).toEqual(ADJUST_TOOLS.map((t) => t.id));
+
+    const present = useEditorStore.getState().history.present;
+    const tempCtrl = resolveActiveControl(present, {
+      ...createInitialFocusState(),
+      mode: 'adjust',
+      adjustTool: 'temperature',
+    });
+    expect(tempCtrl?.spectrum).toBe('temp');
+
+    const tintCtrl = resolveActiveControl(present, {
+      ...createInitialFocusState(),
+      mode: 'adjust',
+      adjustTool: 'tint',
+    });
+    expect(tintCtrl?.spectrum).toBe('tint');
+  });
+
+  it('handles crop aspect, orientation, constrained auto-crop, and preserves geometry across looks', () => {
+    const store = useEditorStore.getState();
+    store.mountAnalyzedImage('arch.jpg', MOCK_STATS, MOCK_DIM);
+
+    // Adjusting vertical keystone with Constrain Crop ON auto-fits crop inside valid bounds
+    store.updateGeometry((g) => ({ ...g, vertical: 12 }), { commit: true });
+    const afterTilt = useEditorStore.getState().history.present.geometry;
+    expect(afterTilt.vertical).toBe(12);
+    expect(afterTilt.crop.w).toBeLessThan(1);
+    expect(hasAnyEdits(useEditorStore.getState().history.present)).toBe(true);
+
+    // Switching creative look, applying recipe, or matching reference preserves geometry
+    store.saveRecipe('Geo Test');
+    const saved = useEditorStore.getState().recipes[0];
+    store.selectSmartLook('dense_natural');
+    expect(useEditorStore.getState().history.present.geometry.vertical).toBe(12);
+
+    store.updateGeometry((g) => ({ ...g, rotate: 4 }), { commit: true });
+    store.applyRecipe(saved);
+    expect(useEditorStore.getState().history.present.geometry.rotate).toBe(4);
+
+    store.setReferencePhoto('blob:mock', 'ref.jpg', MOCK_STATS);
+    expect(useEditorStore.getState().history.present.geometry.rotate).toBe(4);
+
+    // 1:1 aspect ratio crops cleanly; quarter-turn reverses internal rotate90 when flipH is active
+    store.applyCropAspect('1:1');
+    const afterSquare = useEditorStore.getState().history.present.geometry;
+    expect(afterSquare.cropAspect).toBe('1:1');
+    expect(afterSquare.hasCustomCrop).toBe(false);
+    expect(afterSquare.crop.w).toBeGreaterThan(0.2);
+
+    store.toggleFlip('h');
+    store.rotateQuarterTurn(1);
+    expect(useEditorStore.getState().history.present.geometry.rotate90).toBe(3);
+
+    // Resetting geometry restores defaults cleanly with Undo support
+    store.resetGeometry();
+    expect(useEditorStore.getState().history.present.geometry.vertical).toBe(0);
+    expect(useEditorStore.getState().history.present.geometry.rotate90).toBe(0);
+    store.undo();
+    expect(useEditorStore.getState().history.present.geometry.rotate90).toBe(3);
+  });
+
+  it('resets individual Adjust subsections without affecting other subsections', () => {
+    const store = useEditorStore.getState();
+    store.mountAnalyzedImage('frame.jpg', MOCK_STATS, MOCK_DIM);
+    store.updateEditState((p) => ({
+      ...p,
+      exposure: 0.7,
+      temperature: 0.35,
+      saturation: -0.2,
+      grain: 0.4,
+    }));
+
+    store.resetAdjustGroup('color');
+    const after = useEditorStore.getState().history.present;
+    expect(after.temperature).toBe(0);
+    expect(after.saturation).toBe(0);
+    expect(after.exposure).toBe(0.7);
+    expect(after.grain).toBe(0.4);
+
+    store.undo();
+    expect(useEditorStore.getState().history.present.temperature).toBe(0.35);
   });
 });

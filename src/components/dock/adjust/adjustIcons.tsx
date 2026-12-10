@@ -28,55 +28,56 @@ import type React from 'react';
 import type { AdjustToolId } from '../../../config/controls';
 
 export function getAdjustIcon(id: AdjustToolId): React.ReactNode {
-  const cls = 'h-6 w-6';
+  const cls = 'h-[18px] w-[18px]';
+  const sw = 1.45;
   switch (id) {
     case 'exposure':
-      return <Sun className={cls} strokeWidth={1.6} />;
+      return <Sun className={cls} strokeWidth={sw} />;
     case 'density':
-      return <Droplet className={cls} strokeWidth={1.6} />;
+      return <Droplet className={cls} strokeWidth={sw} />;
     case 'contrast':
-      return <Contrast className={cls} strokeWidth={1.6} />;
+      return <Contrast className={cls} strokeWidth={sw} />;
     case 'highlights':
-      return <SunDim className={cls} strokeWidth={1.6} />;
+      return <SunDim className={cls} strokeWidth={sw} />;
     case 'shadows':
-      return <Moon className={cls} strokeWidth={1.6} />;
+      return <Moon className={cls} strokeWidth={sw} />;
     case 'temperature':
-      return <Thermometer className={cls} strokeWidth={1.6} />;
+      return <Thermometer className={cls} strokeWidth={sw} />;
     case 'tint':
-      return <Pipette className={cls} strokeWidth={1.6} />;
+      return <Pipette className={cls} strokeWidth={sw} />;
     case 'whiteCeiling':
-      return <ArrowDownToLine className={cls} strokeWidth={1.6} />;
+      return <ArrowDownToLine className={cls} strokeWidth={sw} />;
     case 'blackFloor':
-      return <Layers className={cls} strokeWidth={1.6} />;
+      return <Layers className={cls} strokeWidth={sw} />;
     case 'clarity':
-      return <Triangle className={cls} strokeWidth={1.6} />;
+      return <Triangle className={cls} strokeWidth={sw} />;
     case 'saturation':
-      return <CircleDot className={cls} strokeWidth={1.6} />;
+      return <CircleDot className={cls} strokeWidth={sw} />;
     case 'vibrance':
-      return <Sparkles className={cls} strokeWidth={1.6} />;
+      return <Sparkles className={cls} strokeWidth={sw} />;
     case 'skinTone':
-      return <User className={cls} strokeWidth={1.6} />;
+      return <User className={cls} strokeWidth={sw} />;
     case 'splitTone':
-      return <Palette className={cls} strokeWidth={1.6} />;
+      return <Palette className={cls} strokeWidth={sw} />;
     case 'hsl':
-      return <SlidersHorizontal className={cls} strokeWidth={1.6} />;
+      return <SlidersHorizontal className={cls} strokeWidth={sw} />;
     case 'light':
-      return <SunMedium className={cls} strokeWidth={1.6} />;
+      return <SunMedium className={cls} strokeWidth={sw} />;
     case 'grain':
-      return <Grip className={cls} strokeWidth={1.6} />;
+      return <Grip className={cls} strokeWidth={sw} />;
     case 'halation':
-      return <Disc className={cls} strokeWidth={1.6} />;
+      return <Disc className={cls} strokeWidth={sw} />;
     case 'softness':
-      return <Feather className={cls} strokeWidth={1.6} />;
+      return <Feather className={cls} strokeWidth={sw} />;
     case 'purity':
-      return <Gem className={cls} strokeWidth={1.6} />;
+      return <Gem className={cls} strokeWidth={sw} />;
     case 'dim':
-      return <Eclipse className={cls} strokeWidth={1.6} />;
+      return <Eclipse className={cls} strokeWidth={sw} />;
     case 'dimChroma':
-      return <Blend className={cls} strokeWidth={1.6} />;
+      return <Blend className={cls} strokeWidth={sw} />;
     case 'greyBalance':
-      return <Scale className={cls} strokeWidth={1.6} />;
+      return <Scale className={cls} strokeWidth={sw} />;
     case 'vignette':
-      return <Aperture className={cls} strokeWidth={1.6} />;
+      return <Aperture className={cls} strokeWidth={sw} />;
   }
 }

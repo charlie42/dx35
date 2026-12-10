@@ -34,13 +34,37 @@ uniform int uShapeInvert;
 
 uniform vec3 uExtractLumaWeights;
 
+// Geometry & Crop
+uniform vec4 uCropRect;
+uniform mat3 uGeoInvMat;
+uniform vec2 uGeoNormSize;
+uniform float uGeoDistortion;
+uniform int uGeoRotate90;
+uniform vec2 uGeoFlip;
+
 out vec4 fragColor;
 
 // @include common
 
 void main() {
-  vec2 imgUv = vec2(vUv.x, 1.0 - vUv.y);
-  vec3 workingSrgb = texture(uImage, imgUv).rgb;
+  vec2 outImgUv = vec2(vUv.x, 1.0 - vUv.y);
+  float inBounds = 1.0;
+  vec2 rawUv = mapGeometryUv(
+    outImgUv,
+    uCropRect,
+    uGeoInvMat,
+    uGeoNormSize,
+    uGeoDistortion,
+    uGeoRotate90,
+    uGeoFlip,
+    inBounds
+  );
+  if (inBounds < 0.5) {
+    fragColor = vec4(0.0, 0.0, 0.0, 0.0);
+    return;
+  }
+  vec2 imgUv = outImgUv;
+  vec3 workingSrgb = texture(uImage, rawUv).rgb;
 
   if (uDimEnabled == 1) {
     vec3 bal = clamp(workingSrgb * uDimGains, 0.0, 1.0);
@@ -54,8 +78,9 @@ void main() {
   float shapeEv = 0.0;
   if (uShapeEnabled == 1) {
     float mask = 0.0;
-    vec2 aspect = vec2(uImageSize.x / max(uImageSize.y, 1.0), 1.0);
-    vec2 d = (imgUv - uShapeCenter) * aspect;
+    vec2 shapeUv = uCropRect.xy + imgUv * uCropRect.zw;
+    vec2 aspect = vec2(uGeoNormSize.x / max(uGeoNormSize.y, 1e-4), 1.0);
+    vec2 d = (shapeUv - uShapeCenter) * aspect;
     if (uShapeType == 0) {
       vec2 dir = vec2(cos(uShapeAngle), sin(uShapeAngle));
       float proj = dot(d, dir);

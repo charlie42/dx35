@@ -1,3 +1,12 @@
+import {
+  cloneGeometryState,
+  createDefaultGeometryState,
+  type GeometryState,
+  sanitizeGeometryState,
+} from './geometry';
+
+export * from './geometry';
+
 export type FilmStockId =
   | 'none'
   | 'portra400'
@@ -115,6 +124,9 @@ export interface EditState {
   // Custom 3D .cube LUT
   lutName: string | null;
   lutStrength: number; // 0 to 1
+
+  // Perspective & Crop geometry
+  geometry: GeometryState;
 }
 
 export interface Lut3D {
@@ -258,6 +270,8 @@ export function createDefaultEditState(): EditState {
 
     lutName: null,
     lutStrength: 0.85,
+
+    geometry: createDefaultGeometryState(),
   };
 }
 
@@ -283,6 +297,7 @@ export function cloneEditState(s: EditState): EditState {
       purple: { ...s.hsl.purple },
       magenta: { ...s.hsl.magenta },
     },
+    geometry: cloneGeometryState(s.geometry),
   };
 }
 
@@ -466,5 +481,7 @@ export function sanitizeEditState(raw: unknown): EditState {
 
     lutName: typeof src.lutName === 'string' && src.lutName.trim() ? src.lutName : null,
     lutStrength: finiteNum(src.lutStrength, base.lutStrength, 0, 1),
+
+    geometry: sanitizeGeometryState(src.geometry),
   };
 }

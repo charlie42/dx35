@@ -1,19 +1,37 @@
 import { create } from 'zustand';
 import {
+  ADJUST_TOOL_GROUPS,
+  ADJUST_TOOLS,
+  type AdjustToolGroup,
+  type AdjustToolId,
   createInitialFocusState,
   EDITORIAL_LOOK_IDS,
+  isAdjustGroupModified,
+  resetAdjustGroupState,
+  resetAdjustToolState,
   type StudioFocusState,
 } from '../config/controls';
 import { buildAdaptiveLook, buildMatchReferenceState } from '../engine/adaptiveLooks';
 import { FILM_STOCK_LIST, FILM_STOCKS, getFilmStockPhysicsDefaults } from '../engine/filmStocks';
+import type { AiModelStatus } from '../engine/geometry/geocalibRuntime';
+import { solveGuidedUpright } from '../engine/geometry/guidedSolver';
+import { refitCropForGeometry } from '../engine/geometry/transform';
 import type { DimSolution } from '../engine/restoreDim';
 import {
+  type AutoPerspectiveMode,
+  type CropAspectId,
   cloneEditState,
+  cloneGeometryState,
+  createDefaultCropRect,
   createDefaultEditState,
+  createDefaultGeometryState,
   type EditState,
   type FilmStockId,
+  type GeometryState,
+  type GuidedLine,
   type ImageStats,
   type Lut3D,
+  type PerspectiveEngineId,
   type SavedRecipe,
   type SmartLookId,
   sanitizeEditState,
@@ -34,11 +52,19 @@ import {
 import { loadStoredRecipes, saveStoredRecipes } from './recipesStorage';
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let scrubHudTimer: ReturnType<typeof setTimeout> | null = null;
 
 function revokeObjectUrlSafe(url: string | null): void {
   if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     URL.revokeObjectURL(url);
   }
+}
+
+export interface ScrubHudData {
+  label: string;
+  value: string;
+  pct?: number;
+  defaultPct?: number;
 }
 
 export interface EditorStore {
@@ -55,13 +81,23 @@ export interface EditorStore {
   focus: StudioFocusState;
   presetCursor: number;
   showOriginal: boolean;
+  splitCompare: boolean;
+  splitPosition: number;
   eyedropperActive: boolean;
+  guidedMode: boolean;
+  perspectiveEngine: PerspectiveEngineId;
+  aiModelStatus: AiModelStatus;
+  autoPerspectiveMode: AutoPerspectiveMode | null;
   hintsHeld: boolean;
   hintsPinned: boolean;
   toast: string | null;
+  scrubHud: ScrubHudData | null;
   exporting: boolean;
   webglError: string | null;
   contextLost: boolean;
+
+  // Live preset thumbnails generated from the current photo
+  presetThumbnails: Record<string, string>;
 
   // Match Reference photo
   refThumbUrl: string | null;
@@ -80,12 +116,23 @@ export interface EditorStore {
   setFocus: (patch: Partial<StudioFocusState>) => void;
   setPresetCursor: (cursor: number) => void;
   setShowOriginal: (show: boolean) => void;
+  setSplitCompare: (active: boolean) => void;
+  toggleSplitCompare: () => void;
+  setSplitPosition: (pos: number) => void;
   setEyedropperActive: (active: boolean) => void;
   toggleEyedropper: () => void;
+  setGuidedMode: (active: boolean) => void;
+  toggleGuidedMode: () => void;
+  setPerspectiveEngine: (engine: PerspectiveEngineId) => void;
+  setAiModelStatus: (status: AiModelStatus) => void;
+  setAutoPerspectiveMode: (mode: AutoPerspectiveMode | null) => void;
   setHintsHeld: (held: boolean) => void;
   setHintsPinned: (pinned: boolean) => void;
   toggleHintsPinned: () => void;
   flashToast: (msg: string) => void;
+  flashScrubHud: (label: string, value: string, pct?: number, defaultPct?: number) => void;
+  setPresetThumbnails: (patch: Record<string, string>) => void;
+  clearPresetThumbnails: () => void;
   setExporting: (exporting: boolean) => void;
   setWebglError: (error: string | null) => void;
   setContextLost: (lost: boolean) => void;
@@ -100,6 +147,23 @@ export interface EditorStore {
   undo: () => void;
   redo: () => void;
   resetEdits: () => void;
+  resetAdjustTool: (toolId: AdjustToolId) => void;
+  resetAdjustGroup: (groupId: AdjustToolGroup['id']) => void;
+
+  // Geometry & Crop operations
+  updateGeometry: (
+    updater: (prev: GeometryState) => GeometryState,
+    opts?: { isManualCrop?: boolean; commit?: boolean }
+  ) => void;
+  applyCropAspect: (aspectId: CropAspectId, inverted?: boolean) => void;
+  rotateQuarterTurn: (delta: -1 | 1) => void;
+  toggleFlip: (axis: 'h' | 'v') => void;
+  toggleConstrainCrop: () => void;
+  setGuidedLines: (lines: GuidedLine[], commit?: boolean) => void;
+  clearGuidedLines: () => void;
+  resetCrop: () => void;
+  resetPerspective: () => void;
+  resetGeometry: () => void;
 
   // Domain operations
   mountAnalyzedImage: (name: string, stats: ImageStats, solvedDim: DimSolution) => void;
@@ -130,13 +194,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   focus: createInitialFocusState(),
   presetCursor: 0,
   showOriginal: false,
+  splitCompare: false,
+  splitPosition: 0.5,
   eyedropperActive: false,
+  guidedMode: false,
+  perspectiveEngine: 'hybrid',
+  aiModelStatus: { state: 'idle', cached: false },
+  autoPerspectiveMode: null,
   hintsHeld: false,
   hintsPinned: false,
   toast: null,
+  scrubHud: null,
   exporting: false,
   webglError: null,
   contextLost: false,
+  presetThumbnails: {},
 
   refThumbUrl: null,
   refName: null,
@@ -148,11 +220,24 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   recipes: loadStoredRecipes(),
 
-  setFocus: (patch) => set((s) => ({ focus: { ...s.focus, ...patch } })),
+  setFocus: (patch) =>
+    set((s) => ({
+      focus: { ...s.focus, ...patch },
+      guidedMode: patch.mode && patch.mode !== 'crop' ? false : s.guidedMode,
+      eyedropperActive: patch.mode === 'crop' ? false : s.eyedropperActive,
+    })),
   setPresetCursor: (presetCursor) => set({ presetCursor }),
   setShowOriginal: (showOriginal) => set({ showOriginal }),
+  setSplitCompare: (splitCompare) => set({ splitCompare }),
+  toggleSplitCompare: () => set((s) => ({ splitCompare: !s.splitCompare })),
+  setSplitPosition: (pos) => set({ splitPosition: clamp(pos, 0.02, 0.98) }),
   setEyedropperActive: (eyedropperActive) => set({ eyedropperActive }),
   toggleEyedropper: () => set((s) => ({ eyedropperActive: !s.eyedropperActive })),
+  setGuidedMode: (guidedMode) => set({ guidedMode }),
+  toggleGuidedMode: () => set((s) => ({ guidedMode: !s.guidedMode })),
+  setPerspectiveEngine: (perspectiveEngine) => set({ perspectiveEngine }),
+  setAiModelStatus: (aiModelStatus) => set({ aiModelStatus }),
+  setAutoPerspectiveMode: (autoPerspectiveMode) => set({ autoPerspectiveMode }),
   setHintsHeld: (hintsHeld) => set({ hintsHeld }),
   setHintsPinned: (hintsPinned) => set({ hintsPinned }),
   toggleHintsPinned: () => set((s) => ({ hintsPinned: !s.hintsPinned })),
@@ -168,13 +253,59 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     }, 2000);
   },
 
+  flashScrubHud: (label, value, pct, defaultPct) => {
+    if (scrubHudTimer !== null) {
+      clearTimeout(scrubHudTimer);
+    }
+    set({ scrubHud: { label, value, pct, defaultPct } });
+    scrubHudTimer = setTimeout(() => {
+      set({ scrubHud: null });
+      scrubHudTimer = null;
+    }, 680);
+  },
+
+  setPresetThumbnails: (patch) =>
+    set((s) => ({ presetThumbnails: { ...s.presetThumbnails, ...patch } })),
+
+  clearPresetThumbnails: () => set({ presetThumbnails: {} }),
+
   setExporting: (exporting) => set({ exporting }),
   setWebglError: (webglError) => set({ webglError }),
   setContextLost: (contextLost) => set({ contextLost }),
   setActiveFilmLut: (activeFilmLut) => set({ activeFilmLut }),
   setLutError: (lutError) => set({ lutError }),
 
-  updateEditState: (updater) => set((s) => ({ history: updateHistoryPresent(s.history, updater) })),
+  updateEditState: (updater) =>
+    set((s) => {
+      const stats = s.imageStats;
+      return {
+        history: updateHistoryPresent(s.history, (prev) => {
+          const next = updater(prev);
+          // When perspective angles change via scrubber/keys with Constrain Crop ON, keep crop valid smoothly
+          if (stats && next.geometry !== prev.geometry && next.geometry.constrainCrop) {
+            const pGeo = prev.geometry;
+            const nGeo = next.geometry;
+            const perspChanged =
+              pGeo.rotate !== nGeo.rotate ||
+              pGeo.vertical !== nGeo.vertical ||
+              pGeo.horizontal !== nGeo.horizontal ||
+              pGeo.lensDistortion !== nGeo.lensDistortion ||
+              pGeo.aspect !== nGeo.aspect ||
+              pGeo.focalNorm !== nGeo.focalNorm;
+            if (perspChanged) {
+              return {
+                ...next,
+                geometry: {
+                  ...nGeo,
+                  crop: refitCropForGeometry(nGeo, stats.width, stats.height),
+                },
+              };
+            }
+          }
+          return next;
+        }),
+      };
+    }),
 
   pushSnapshot: () => set((s) => ({ history: snapshotHistory(s.history) })),
 
@@ -197,8 +328,258 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       history: commitHistory(s.history, fresh),
       lutError: null,
       presetCursor: 0,
+      guidedMode: false,
     }));
-    flashToast('Reset to original');
+    flashToast('Reset to original · ⌘Z to undo');
+  },
+
+  updateGeometry: (updater, opts) => {
+    const isManualCrop = opts?.isManualCrop ?? false;
+    const commit = opts?.commit ?? false;
+    set((s) => {
+      const stats = s.imageStats;
+      const applyGeo = (prev: EditState): EditState => {
+        let nextGeo = updater(cloneGeometryState(prev.geometry));
+        if (isManualCrop) {
+          nextGeo.hasCustomCrop = true;
+        }
+        if (stats && nextGeo.constrainCrop) {
+          nextGeo = {
+            ...nextGeo,
+            crop: refitCropForGeometry(nextGeo, stats.width, stats.height),
+          };
+        }
+        return { ...prev, geometry: nextGeo };
+      };
+      return {
+        history: commit
+          ? commitHistoryUpdater(s.history, applyGeo)
+          : updateHistoryPresent(s.history, applyGeo),
+      };
+    });
+  },
+
+  applyCropAspect: (aspectId, inverted) => {
+    const { imageStats } = get();
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const g = cloneGeometryState(prev.geometry);
+        const nextInv =
+          inverted !== undefined
+            ? inverted
+            : aspectId === g.cropAspect
+              ? g.cropAspectInverted
+              : false;
+        g.cropAspect = aspectId;
+        g.cropAspectInverted = nextInv;
+        if (aspectId !== 'free') {
+          g.hasCustomCrop = false;
+        }
+
+        if (imageStats) {
+          g.crop =
+            aspectId === 'free'
+              ? refitCropForGeometry(g, imageStats.width, imageStats.height, false)
+              : refitCropForGeometry(g, imageStats.width, imageStats.height, true);
+        }
+        return { ...prev, geometry: g };
+      }),
+    }));
+  },
+
+  rotateQuarterTurn: (delta) => {
+    const { imageStats } = get();
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const g = cloneGeometryState(prev.geometry);
+        // Since flips apply after rotate90 (F * R), a screen-space rotation reverses under an odd flip
+        const effectiveDelta = g.flipH !== g.flipV ? -delta : delta;
+        g.rotate90 = ((((g.rotate90 + effectiveDelta) % 4) + 4) % 4) as 0 | 1 | 2 | 3;
+        // Map axis-coupled perspective parameters onto the rotated frame axes
+        const prevV = g.vertical;
+        const prevH = g.horizontal;
+        g.vertical = delta > 0 ? -prevH : prevH;
+        g.horizontal = delta > 0 ? prevV : -prevV;
+        g.aspect = -g.aspect;
+        g.guidedLines = [];
+        g.hasCustomCrop = false;
+        g.crop =
+          imageStats && g.constrainCrop
+            ? refitCropForGeometry(g, imageStats.width, imageStats.height, true)
+            : createDefaultCropRect();
+        return { ...prev, geometry: g };
+      }),
+    }));
+  },
+
+  toggleFlip: (axis) => {
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const g = cloneGeometryState(prev.geometry);
+        if (axis === 'h') {
+          g.flipH = !g.flipH;
+          g.horizontal = -g.horizontal;
+          g.rotate = -g.rotate;
+          g.crop.x = 1 - g.crop.x - g.crop.w;
+          g.guidedLines = g.guidedLines.map((l) => ({
+            ...l,
+            x1: 1 - l.x1,
+            x2: 1 - l.x2,
+          }));
+        } else {
+          g.flipV = !g.flipV;
+          g.vertical = -g.vertical;
+          g.rotate = -g.rotate;
+          g.crop.y = 1 - g.crop.y - g.crop.h;
+          g.guidedLines = g.guidedLines.map((l) => ({
+            ...l,
+            y1: 1 - l.y1,
+            y2: 1 - l.y2,
+          }));
+        }
+        return { ...prev, geometry: g };
+      }),
+    }));
+  },
+
+  toggleConstrainCrop: () => {
+    const { imageStats } = get();
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const g = cloneGeometryState(prev.geometry);
+        g.constrainCrop = !g.constrainCrop;
+        if (g.constrainCrop && imageStats) {
+          g.crop = refitCropForGeometry(g, imageStats.width, imageStats.height);
+        }
+        return { ...prev, geometry: g };
+      }),
+    }));
+  },
+
+  setGuidedLines: (lines, commit = true) => {
+    const { imageStats } = get();
+    set((s) => {
+      const updater = (prev: EditState): EditState => {
+        const g = cloneGeometryState(prev.geometry);
+        g.guidedLines = lines.slice(0, 4).map((l) => ({ ...l }));
+        g.hasCustomCrop = false;
+        if (imageStats && g.guidedLines.length > 0) {
+          const solved = solveGuidedUpright(g.guidedLines, g, imageStats.width, imageStats.height);
+          g.rotate = solved.rotate;
+          g.vertical = solved.vertical;
+          g.horizontal = solved.horizontal;
+          if (g.constrainCrop) {
+            g.crop = refitCropForGeometry(g, imageStats.width, imageStats.height, true);
+          }
+        }
+        return { ...prev, geometry: g };
+      };
+      return {
+        history: commit
+          ? commitHistoryUpdater(s.history, updater)
+          : updateHistoryPresent(s.history, updater),
+      };
+    });
+  },
+
+  clearGuidedLines: () => {
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => ({
+        ...prev,
+        geometry: {
+          ...cloneGeometryState(prev.geometry),
+          guidedLines: [],
+        },
+      })),
+    }));
+  },
+
+  resetCrop: () => {
+    const { imageStats, flashToast } = get();
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const g = cloneGeometryState(prev.geometry);
+        // Undo sign flips on perspective angles when clearing active flips
+        if (g.flipH) {
+          g.horizontal = -g.horizontal;
+          g.rotate = -g.rotate;
+        }
+        if (g.flipV) {
+          g.vertical = -g.vertical;
+          g.rotate = -g.rotate;
+        }
+        g.cropAspect = 'free';
+        g.cropAspectInverted = false;
+        g.hasCustomCrop = false;
+        g.rotate90 = 0;
+        g.flipH = false;
+        g.flipV = false;
+        g.guidedLines = [];
+        g.crop =
+          g.constrainCrop && imageStats
+            ? refitCropForGeometry(g, imageStats.width, imageStats.height, true)
+            : createDefaultCropRect();
+        return { ...prev, geometry: g };
+      }),
+    }));
+    flashToast('Reset crop');
+  },
+
+  resetPerspective: () => {
+    const { imageStats, flashToast } = get();
+    set((s) => ({
+      guidedMode: false,
+      history: commitHistoryUpdater(s.history, (prev) => {
+        const defaults = createDefaultGeometryState();
+        const g = cloneGeometryState(prev.geometry);
+        g.rotate = defaults.rotate;
+        g.vertical = defaults.vertical;
+        g.horizontal = defaults.horizontal;
+        g.aspect = defaults.aspect;
+        g.focalNorm = defaults.focalNorm;
+        g.lensDistortion = defaults.lensDistortion;
+        g.guidedLines = [];
+        if (g.constrainCrop && imageStats && !g.hasCustomCrop) {
+          g.crop = refitCropForGeometry(g, imageStats.width, imageStats.height, true);
+        }
+        return { ...prev, geometry: g };
+      }),
+    }));
+    flashToast('Reset perspective');
+  },
+
+  resetGeometry: () => {
+    const { flashToast } = get();
+    set((s) => ({
+      guidedMode: false,
+      history: commitHistoryUpdater(s.history, (prev) => ({
+        ...prev,
+        geometry: createDefaultGeometryState(),
+      })),
+    }));
+    flashToast('Reset crop & perspective');
+  },
+
+  resetAdjustTool: (toolId) => {
+    const { history, flashToast } = get();
+    const tool = ADJUST_TOOLS.find((t) => t.id === toolId);
+    if (!tool?.isModified(history.present)) return;
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => resetAdjustToolState(prev, toolId)),
+    }));
+    flashToast(`Reset ${tool.label}`);
+  },
+
+  resetAdjustGroup: (groupId) => {
+    const { history, flashToast } = get();
+    if (!isAdjustGroupModified(history.present, groupId)) return;
+    const group = ADJUST_TOOL_GROUPS.find((g) => g.id === groupId);
+    set((s) => ({
+      history: commitHistoryUpdater(s.history, (prev) => resetAdjustGroupState(prev, groupId)),
+    }));
+    if (group) {
+      flashToast(`Reset ${group.label}`);
+    }
   },
 
   mountAnalyzedImage: (name, stats, solvedDim) => {
@@ -208,6 +589,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       imageName: name,
       hasImage: true,
       eyedropperActive: false,
+      guidedMode: false,
+      splitCompare: false,
+      presetThumbnails: {},
       history: resetHistoryState(s.history, (prev) => {
         if (
           prev.activeLook !== 'original' &&
@@ -246,6 +630,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       next.lutName = activeCustomLut.name;
       next.lutStrength = history.present.lutStrength;
     }
+    // Preserve crop & perspective geometry across look switches
+    next.geometry = cloneGeometryState(history.present.geometry);
 
     set((s) => ({ history: commitHistory(s.history, next) }));
 
@@ -376,11 +762,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   setReferencePhoto: (thumbUrl, name, stats) => {
-    const { refThumbUrl, imageStats, dimSolution, flashToast } = get();
+    const { refThumbUrl, imageStats, dimSolution, history, flashToast } = get();
     revokeObjectUrlSafe(refThumbUrl);
 
     if (imageStats) {
       const matched = buildMatchReferenceState(imageStats, stats);
+      matched.geometry = cloneGeometryState(history.present.geometry);
       if (dimSolution) {
         matched.restoreDim.gains = [...dimSolution.gains] as [number, number, number];
         matched.restoreDim.rawGains = [...dimSolution.rawGains] as [number, number, number];
@@ -399,9 +786,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   reapplyReference: () => {
-    const { imageStats, refStats, dimSolution, flashToast } = get();
+    const { imageStats, refStats, dimSolution, history, flashToast } = get();
     if (!imageStats || !refStats) return;
     const matched = buildMatchReferenceState(imageStats, refStats);
+    matched.geometry = cloneGeometryState(history.present.geometry);
     if (dimSolution) {
       matched.restoreDim.gains = [...dimSolution.gains] as [number, number, number];
       matched.restoreDim.rawGains = [...dimSolution.rawGains] as [number, number, number];
@@ -430,9 +818,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   applyRecipe: (recipe) => {
-    const { dimSolution, customLuts, flashToast } = get();
+    const { dimSolution, customLuts, history, flashToast } = get();
     const sanitized = sanitizeEditState(recipe.state);
     sanitized.activeLook = 'custom';
+    // Preserve the active photo's crop, orientation & perspective when applying a color recipe
+    sanitized.geometry = cloneGeometryState(history.present.geometry);
     // Re-bind photo-specific grey-cast gains while preserving saved Dim/Chroma/Balance sliders
     if (dimSolution) {
       sanitized.restoreDim = {

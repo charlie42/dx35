@@ -123,6 +123,7 @@ describe('Studio controls resolution', () => {
     mode: 'adjust',
     presetControl: 'film',
     adjustTool: 'exposure',
+    cropParam: 'rotate',
     splitZone: 'shadowTone',
     splitAxis: 'amount',
     hslBand: 'green',

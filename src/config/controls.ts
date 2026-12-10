@@ -1,18 +1,144 @@
 import { SMART_LOOKS, type SmartLookMeta } from '../engine/adaptiveLooks';
 import { FILM_STOCKS } from '../engine/filmStocks';
 import {
+  cloneEditState,
+  createDefaultEditState,
+  DEFAULT_FOCAL_NORM,
   type EditState,
   type FilmStockId,
+  focalNormTo35mmEq,
   HSL_BAND_META,
   type HslBandKey,
+  isGeometryModified,
   type SmartLookId,
 } from '../types/editor';
 
-export type StudioMode = 'presets' | 'adjust';
+export type StudioMode = 'presets' | 'adjust' | 'crop';
 
 export const STUDIO_MODES: { id: StudioMode; label: string; keyHint: string }[] = [
   { id: 'presets', label: 'Presets', keyHint: '1' },
   { id: 'adjust', label: 'Adjust', keyHint: '2' },
+  { id: 'crop', label: 'Crop', keyHint: '3' },
+];
+
+export type CropParamId =
+  | 'rotate'
+  | 'vertical'
+  | 'horizontal'
+  | 'lensDistortion'
+  | 'aspect'
+  | 'focalNorm';
+
+export interface CropParamMeta {
+  id: CropParamId;
+  label: string;
+  controlLabel: string;
+  min: number;
+  max: number;
+  step: number;
+  keyStep: number;
+  fineStep: number;
+  defaultValue: number;
+  threshold: number;
+  format: (v: number) => string;
+  badgeFormat: (v: number) => string;
+}
+
+function formatDeg(v: number): string {
+  const rounded = Math.abs(v) < 0.05 ? 0 : v;
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}°`;
+}
+
+function formatSignedGeoPct(v: number): string {
+  const n = Math.round(v * 100);
+  return `${n > 0 ? '+' : ''}${n}`;
+}
+
+export const CROP_PARAMS: CropParamMeta[] = [
+  {
+    id: 'rotate',
+    label: 'Rotate',
+    controlLabel: 'Rotate',
+    min: -45,
+    max: 45,
+    step: 0.1,
+    keyStep: 0.5,
+    fineStep: 0.1,
+    defaultValue: 0,
+    threshold: 0.05,
+    format: formatDeg,
+    badgeFormat: formatDeg,
+  },
+  {
+    id: 'vertical',
+    label: 'Vertical',
+    controlLabel: 'Vertical',
+    min: -35,
+    max: 35,
+    step: 0.1,
+    keyStep: 1.0,
+    fineStep: 0.2,
+    defaultValue: 0,
+    threshold: 0.05,
+    format: formatDeg,
+    badgeFormat: formatDeg,
+  },
+  {
+    id: 'horizontal',
+    label: 'Horizontal',
+    controlLabel: 'Horizontal',
+    min: -35,
+    max: 35,
+    step: 0.1,
+    keyStep: 1.0,
+    fineStep: 0.2,
+    defaultValue: 0,
+    threshold: 0.05,
+    format: formatDeg,
+    badgeFormat: formatDeg,
+  },
+  {
+    id: 'lensDistortion',
+    label: 'Lens',
+    controlLabel: 'Lens Distortion',
+    min: -0.45,
+    max: 0.45,
+    step: 0.005,
+    keyStep: 0.02,
+    fineStep: 0.005,
+    defaultValue: 0,
+    threshold: 0.004,
+    format: formatSignedGeoPct,
+    badgeFormat: formatSignedGeoPct,
+  },
+  {
+    id: 'aspect',
+    label: 'Aspect',
+    controlLabel: 'Aspect',
+    min: -0.5,
+    max: 0.5,
+    step: 0.01,
+    keyStep: 0.04,
+    fineStep: 0.01,
+    defaultValue: 0,
+    threshold: 0.005,
+    format: formatSignedGeoPct,
+    badgeFormat: formatSignedGeoPct,
+  },
+  {
+    id: 'focalNorm',
+    label: 'Focal',
+    controlLabel: 'Focal Length',
+    min: 0.45,
+    max: 3.2,
+    step: 0.02,
+    keyStep: 0.1,
+    fineStep: 0.02,
+    defaultValue: DEFAULT_FOCAL_NORM,
+    threshold: 0.02,
+    format: (v) => `${focalNormTo35mmEq(v)}mm`,
+    badgeFormat: (v) => `${focalNormTo35mmEq(v)}mm`,
+  },
 ];
 
 /** Editorial 1-click adaptive looks (zero overlap with 35mm film stocks) */
@@ -131,8 +257,11 @@ export interface AdjustToolMeta {
   badgeText?: (s: EditState) => string | null;
 }
 
+export type ScrubberSpectrum = 'hue' | 'temp' | 'tint';
+
 export interface ActiveControlSpec {
   label: string;
+  contextLabel?: string;
   value: number;
   min: number;
   max: number;
@@ -140,7 +269,7 @@ export interface ActiveControlSpec {
   keyStep: number;
   fineStep: number;
   defaultValue: number;
-  hueSpectrum?: boolean;
+  spectrum?: ScrubberSpectrum;
   format?: (v: number) => string;
   apply: (prev: EditState, value: number) => EditState;
 }
@@ -149,6 +278,7 @@ export interface StudioFocusState {
   mode: StudioMode;
   presetControl: PresetControlSource;
   adjustTool: AdjustToolId;
+  cropParam: CropParamId;
   splitZone: SplitZone;
   splitAxis: SplitAxis;
   hslBand: HslBandKey;
@@ -164,6 +294,7 @@ export function createInitialFocusState(): StudioFocusState {
     mode: 'presets',
     presetControl: 'film',
     adjustTool: 'exposure',
+    cropParam: 'rotate',
     splitZone: 'shadowTone',
     splitAxis: 'amount',
     hslBand: 'green',
@@ -219,6 +350,7 @@ interface SimpleControlDef {
   fineStep: number;
   defaultValue: number;
   threshold: number;
+  spectrum?: ScrubberSpectrum;
   format?: (v: number) => string;
   badgeFormat?: (v: number) => string;
 }
@@ -302,6 +434,7 @@ const SIMPLE_CONTROLS: SimpleControlDef[] = [
     fineStep: 0.01,
     defaultValue: 0,
     threshold: 0.005,
+    spectrum: 'temp',
     badgeFormat: formatSignedPct,
   },
   {
@@ -315,6 +448,7 @@ const SIMPLE_CONTROLS: SimpleControlDef[] = [
     fineStep: 0.01,
     defaultValue: 0,
     threshold: 0.005,
+    spectrum: 'tint',
     badgeFormat: formatSignedPct,
   },
   {
@@ -462,76 +596,193 @@ function simpleToolMeta(id: AdjustToolId): AdjustToolMeta {
   };
 }
 
-/** Ordered list of all 24 Adjust grid tools (8 rows × 3 columns). */
-export const ADJUST_TOOLS: AdjustToolMeta[] = [
-  simpleToolMeta('exposure'),
-  simpleToolMeta('density'),
-  simpleToolMeta('contrast'),
-  simpleToolMeta('highlights'),
-  simpleToolMeta('shadows'),
-  simpleToolMeta('temperature'),
-  simpleToolMeta('tint'),
-  simpleToolMeta('whiteCeiling'),
-  simpleToolMeta('blackFloor'),
-  simpleToolMeta('clarity'),
-  simpleToolMeta('saturation'),
-  simpleToolMeta('vibrance'),
-  simpleToolMeta('skinTone'),
+export interface AdjustToolGroup {
+  id: 'tone' | 'color' | 'film' | 'restore';
+  label: string;
+  tools: AdjustToolMeta[];
+}
+
+/** Grouped darkroom tool catalog (4 scannable sections, 24 total tools). */
+export const ADJUST_TOOL_GROUPS: AdjustToolGroup[] = [
   {
-    id: 'splitTone',
-    label: 'Split Tone',
-    isModified: (s) =>
-      s.shadowTone.amount > 0.01 || s.midtoneTone.amount > 0.01 || s.highlightTone.amount > 0.01,
+    id: 'tone',
+    label: 'Light & Tone',
+    tools: [
+      simpleToolMeta('exposure'),
+      simpleToolMeta('density'),
+      simpleToolMeta('contrast'),
+      simpleToolMeta('highlights'),
+      simpleToolMeta('shadows'),
+      simpleToolMeta('whiteCeiling'),
+      simpleToolMeta('blackFloor'),
+      simpleToolMeta('clarity'),
+      {
+        id: 'light',
+        label: 'Light',
+        isModified: (s) => s.lightShape.enabled,
+        badgeText: (s) => (s.lightShape.enabled ? 'ON' : null),
+      },
+    ],
   },
   {
-    id: 'hsl',
-    label: 'HSL',
-    isModified: (s) =>
-      Object.values(s.hsl).some(
-        (b) => Math.abs(b.hue) > 0.01 || Math.abs(b.sat) > 0.01 || Math.abs(b.density) > 0.01
-      ),
+    id: 'color',
+    label: 'Color',
+    tools: [
+      simpleToolMeta('temperature'),
+      simpleToolMeta('tint'),
+      simpleToolMeta('saturation'),
+      simpleToolMeta('vibrance'),
+      simpleToolMeta('skinTone'),
+      {
+        id: 'splitTone',
+        label: 'Split Tone',
+        isModified: (s) =>
+          s.shadowTone.amount > 0.01 ||
+          s.midtoneTone.amount > 0.01 ||
+          s.highlightTone.amount > 0.01,
+      },
+      {
+        id: 'hsl',
+        label: 'HSL',
+        isModified: (s) =>
+          Object.values(s.hsl).some(
+            (b) => Math.abs(b.hue) > 0.01 || Math.abs(b.sat) > 0.01 || Math.abs(b.density) > 0.01
+          ),
+      },
+    ],
   },
   {
-    id: 'light',
-    label: 'Light',
-    isModified: (s) => s.lightShape.enabled,
-    badgeText: (s) => (s.lightShape.enabled ? 'ON' : null),
+    id: 'film',
+    label: 'Film & Optics',
+    tools: [
+      {
+        id: 'grain',
+        label: 'Grain',
+        isModified: (s) => s.grain > 0.005,
+        badgeText: (s) => (s.grain > 0.005 ? formatUnsignedInt(s.grain) : null),
+      },
+      {
+        id: 'halation',
+        label: 'Halation',
+        isModified: (s) => s.halation > 0.005,
+        badgeText: (s) => (s.halation > 0.005 ? formatUnsignedInt(s.halation) : null),
+      },
+      simpleToolMeta('softness'),
+      simpleToolMeta('purity'),
+      simpleToolMeta('vignette'),
+    ],
   },
   {
-    id: 'grain',
-    label: 'Grain',
-    isModified: (s) => s.grain > 0.005,
-    badgeText: (s) => (s.grain > 0.005 ? formatUnsignedInt(s.grain) : null),
+    id: 'restore',
+    label: 'Restore',
+    tools: [
+      {
+        id: 'dim',
+        label: 'Dim',
+        isModified: (s) => Math.abs(s.restoreDim.b - 1.0) > 0.002,
+        badgeText: (s) =>
+          Math.abs(s.restoreDim.b - 1.0) > 0.002 ? `×${s.restoreDim.b.toFixed(2)}` : null,
+      },
+      {
+        id: 'dimChroma',
+        label: 'Dim Chroma',
+        isModified: (s) => Math.abs(s.restoreDim.k - 1.0) > 0.005,
+        badgeText: (s) =>
+          Math.abs(s.restoreDim.k - 1.0) > 0.005 ? formatPct(s.restoreDim.k) : null,
+      },
+      {
+        id: 'greyBalance',
+        label: 'Grey Bal',
+        isModified: (s) => s.restoreDim.balance > 0.005,
+        badgeText: (s) => (s.restoreDim.balance > 0.005 ? formatPct(s.restoreDim.balance) : null),
+      },
+    ],
   },
-  {
-    id: 'halation',
-    label: 'Halation',
-    isModified: (s) => s.halation > 0.005,
-    badgeText: (s) => (s.halation > 0.005 ? formatUnsignedInt(s.halation) : null),
-  },
-  simpleToolMeta('softness'),
-  simpleToolMeta('purity'),
-  {
-    id: 'dim',
-    label: 'Dim',
-    isModified: (s) => Math.abs(s.restoreDim.b - 1.0) > 0.002,
-    badgeText: (s) =>
-      Math.abs(s.restoreDim.b - 1.0) > 0.002 ? `×${s.restoreDim.b.toFixed(2)}` : null,
-  },
-  {
-    id: 'dimChroma',
-    label: 'Dim Chroma',
-    isModified: (s) => Math.abs(s.restoreDim.k - 1.0) > 0.005,
-    badgeText: (s) => (Math.abs(s.restoreDim.k - 1.0) > 0.005 ? formatPct(s.restoreDim.k) : null),
-  },
-  {
-    id: 'greyBalance',
-    label: 'Grey Bal',
-    isModified: (s) => s.restoreDim.balance > 0.005,
-    badgeText: (s) => (s.restoreDim.balance > 0.005 ? formatPct(s.restoreDim.balance) : null),
-  },
-  simpleToolMeta('vignette'),
 ];
+
+/** Ordered flat list of all 24 Adjust grid tools matching the visual group order. */
+export const ADJUST_TOOLS: AdjustToolMeta[] = ADJUST_TOOL_GROUPS.flatMap((g) => g.tools);
+
+export function isAdjustGroupModified(state: EditState, groupId: AdjustToolGroup['id']): boolean {
+  const group = ADJUST_TOOL_GROUPS.find((g) => g.id === groupId);
+  return group ? group.tools.some((tool) => tool.isModified(state)) : false;
+}
+
+export function resetAdjustGroupState(prev: EditState, groupId: AdjustToolGroup['id']): EditState {
+  const group = ADJUST_TOOL_GROUPS.find((g) => g.id === groupId);
+  if (!group) return prev;
+  let next = prev;
+  for (const tool of group.tools) {
+    next = resetAdjustToolState(next, tool.id);
+  }
+  return next;
+}
+
+export function countModifiedAdjustTools(state: EditState): number {
+  let count = 0;
+  for (const tool of ADJUST_TOOLS) {
+    if (tool.isModified(state)) count++;
+  }
+  return count;
+}
+
+export function hasAnyEdits(state: EditState): boolean {
+  if (isGeometryModified(state.geometry)) return true;
+  if (state.filmStock !== 'none' && state.filmStrength > 0.005) return true;
+  if (state.lutName && state.lutStrength > 0.005) return true;
+  if (state.activeLook !== 'original' && state.activeLook !== 'custom') return true;
+  return countModifiedAdjustTools(state) > 0;
+}
+
+export function resetAdjustToolState(prev: EditState, toolId: AdjustToolId): EditState {
+  const next = cloneEditState(prev);
+  const defaults = createDefaultEditState();
+  const simple = SIMPLE_BY_ID.get(toolId);
+  if (simple) {
+    next[simple.field] = simple.defaultValue;
+    return next;
+  }
+
+  switch (toolId) {
+    case 'splitTone':
+      next.shadowTone = defaults.shadowTone;
+      next.midtoneTone = defaults.midtoneTone;
+      next.highlightTone = defaults.highlightTone;
+      return next;
+    case 'hsl':
+      next.hsl = defaults.hsl;
+      return next;
+    case 'light':
+      next.lightShape = defaults.lightShape;
+      return next;
+    case 'grain':
+      next.grain = defaults.grain;
+      next.grainSize = defaults.grainSize;
+      next.grainClump = defaults.grainClump;
+      return next;
+    case 'halation':
+      next.halation = defaults.halation;
+      next.halationThreshold = defaults.halationThreshold;
+      return next;
+    case 'dim': {
+      next.restoreDim.b = defaults.restoreDim.b;
+      next.restoreDim.enabled = isDimEnabled(next.restoreDim);
+      return next;
+    }
+    case 'dimChroma': {
+      next.restoreDim.k = defaults.restoreDim.k;
+      next.restoreDim.enabled = isDimEnabled(next.restoreDim);
+      return next;
+    }
+    case 'greyBalance': {
+      next.restoreDim.balance = defaults.restoreDim.balance;
+      next.restoreDim.enabled = isDimEnabled(next.restoreDim);
+      return next;
+    }
+    default:
+      return next;
+  }
+}
 
 export function getAvailableFilmParams(state: EditState): { id: FilmParamId; label: string }[] {
   const list: { id: FilmParamId; label: string }[] = [];
@@ -548,8 +799,11 @@ export function getAvailableFilmParams(state: EditState): { id: FilmParamId; lab
 
 function resolveLookStrengthControl(state: EditState): ActiveControlSpec | null {
   if (state.activeLook === 'original') return null;
+  const lookMeta = SMART_LOOKS.find((l) => l.id === state.activeLook);
+  const contextLabel = lookMeta?.code ?? (state.activeLook === 'reference' ? 'MATCH' : 'GRADE');
   return {
     label: 'Strength',
+    contextLabel,
     value: state.lookStrength,
     min: 0,
     max: 1,
@@ -575,11 +829,13 @@ function resolvePresetControl(state: EditState, focus: StudioFocusState): Active
   const paramId = available.some((p) => p.id === focus.filmParam)
     ? focus.filmParam
     : available[0].id;
+  const stockCode = FILM_STOCKS[state.filmStock].code;
 
   switch (paramId) {
     case 'filmStrength':
       return {
         label: 'Strength',
+        contextLabel: stockCode,
         value: state.filmStrength,
         min: 0,
         max: 1,
@@ -593,6 +849,7 @@ function resolvePresetControl(state: EditState, focus: StudioFocusState): Active
     case 'filmCharacter':
       return {
         label: 'Push / Pull',
+        contextLabel: stockCode,
         value: state.filmCharacter,
         min: -1,
         max: 1,
@@ -605,6 +862,7 @@ function resolvePresetControl(state: EditState, focus: StudioFocusState): Active
     case 'filmWarmth':
       return {
         label: 'Warmth',
+        contextLabel: stockCode,
         value: state.filmWarmth,
         min: -1,
         max: 1,
@@ -612,11 +870,13 @@ function resolvePresetControl(state: EditState, focus: StudioFocusState): Active
         keyStep: 0.05,
         fineStep: 0.01,
         defaultValue: 0,
+        spectrum: 'temp',
         apply: (prev, filmWarmth) => withCustomLook(prev, { filmWarmth }),
       };
     case 'lutStrength':
       return {
         label: 'LUT',
+        contextLabel: 'LUT',
         value: state.lutStrength,
         min: 0,
         max: 1,
@@ -640,6 +900,7 @@ function resolveSimpleAdjustControl(state: EditState, def: SimpleControlDef): Ac
     keyStep: def.keyStep,
     fineStep: def.fineStep,
     defaultValue: def.defaultValue,
+    spectrum: def.spectrum,
     format: def.format,
     apply: (prev, value) => withCustomLook(prev, { [def.field]: value }),
   };
@@ -661,12 +922,38 @@ function resolveDimControl(
   };
 }
 
+function resolveCropControl(state: EditState, focus: StudioFocusState): ActiveControlSpec {
+  const meta = CROP_PARAMS.find((p) => p.id === focus.cropParam) ?? CROP_PARAMS[0];
+  return {
+    label: meta.controlLabel,
+    contextLabel: 'GEO',
+    value: state.geometry[meta.id],
+    min: meta.min,
+    max: meta.max,
+    step: meta.step,
+    keyStep: meta.keyStep,
+    fineStep: meta.fineStep,
+    defaultValue: meta.defaultValue,
+    format: meta.format,
+    apply: (prev, value) => ({
+      ...prev,
+      geometry: {
+        ...prev.geometry,
+        [meta.id]: value,
+      },
+    }),
+  };
+}
+
 export function resolveActiveControl(
   state: EditState,
   focus: StudioFocusState
 ): ActiveControlSpec | null {
   if (focus.mode === 'presets') {
     return resolvePresetControl(state, focus);
+  }
+  if (focus.mode === 'crop') {
+    return resolveCropControl(state, focus);
   }
 
   const simple = SIMPLE_BY_ID.get(focus.adjustTool);
@@ -681,6 +968,7 @@ export function resolveActiveControl(
       if (focus.splitAxis === 'hue') {
         return {
           label: `${zoneLabel} Hue`,
+          contextLabel: 'SPLIT',
           value: current.hue,
           min: 0,
           max: 360,
@@ -688,7 +976,7 @@ export function resolveActiveControl(
           keyStep: 10,
           fineStep: 2,
           defaultValue: focus.splitZone === 'shadowTone' ? 215 : 40,
-          hueSpectrum: true,
+          spectrum: 'hue',
           format: (v) => `${Math.round(v)}°`,
           apply: (prev, hue) =>
             withCustomLook(prev, { [focus.splitZone]: { ...prev[focus.splitZone], hue } }),
@@ -696,6 +984,7 @@ export function resolveActiveControl(
       }
       return {
         label: `${zoneLabel} Amount`,
+        contextLabel: 'SPLIT',
         value: current.amount,
         min: 0,
         max: 0.85,
@@ -715,6 +1004,7 @@ export function resolveActiveControl(
       const axisMeta = HSL_AXES.find((a) => a.id === focus.hslAxis)!;
       return {
         label: `${bandMeta.label} ${axisMeta.shortLabel}`,
+        contextLabel: 'HSL',
         value: bandVal[focus.hslAxis],
         min: -1,
         max: 1,

@@ -1,6 +1,8 @@
 import { Pipette, RotateCcw, Wand2 } from 'lucide-react';
 import type React from 'react';
 import {
+  ADJUST_TOOLS,
+  type AdjustToolId,
   type FilmParamId,
   GRAIN_PARAMS,
   getAvailableFilmParams,
@@ -10,46 +12,65 @@ import {
   SPLIT_AXES,
   SPLIT_ZONES,
 } from '../../../config/controls';
+import { FILM_STOCKS } from '../../../engine/filmStocks';
 import { useEditorStore } from '../../../state/useEditorStore';
 import { HSL_BAND_META, HSL_BAND_ORDER, type HslBandKey } from '../../../types/editor';
 import { Keycap } from '../../Keycap';
+
+const SEGMENT_GROUP_CLS =
+  'overflow-hidden rounded-[2px] border border-white/[0.12] divide-x divide-white/[0.1] bg-black';
+const SEGMENT_ACTIVE = 'bg-[#f5f5f5] text-black';
+const SEGMENT_IDLE = 'bg-black text-white/50 hover:bg-white/[0.05] hover:text-white';
 
 const WhiteBalanceButtons: React.FC<{ variant: 'presets' | 'adjust' }> = ({ variant }) => {
   const eyedropperActive = useEditorStore((s) => s.eyedropperActive);
   const applyAutoWb = useEditorStore((s) => s.applyAutoWb);
   const toggleEyedropper = useEditorStore((s) => s.toggleEyedropper);
 
-  const heightCls = variant === 'presets' ? 'h-12 font-semibold' : 'h-11 font-medium';
-  const baseCls =
-    variant === 'presets'
-      ? 'border-white/25 bg-black text-white hover:border-white active:bg-white active:text-black'
-      : 'border-white/20 bg-black text-white/80 hover:border-white hover:text-white';
-  const idlePickCls =
-    variant === 'presets'
-      ? 'border-white/25 bg-black text-white hover:border-white'
-      : 'border-white/20 bg-black text-white/80 hover:border-white hover:text-white';
+  const heightCls = variant === 'presets' ? 'h-9' : 'h-8';
 
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="grid grid-cols-2 gap-1.5">
       <button
         type="button"
         onClick={applyAutoWb}
-        className={`flex items-center justify-center gap-2 border text-[13px] transition-colors ${heightCls} ${baseCls}`}
+        className={`flex items-center justify-center gap-1.5 rounded-[2px] border border-white/[0.12] bg-white/[0.02] text-[12px] font-medium text-white/75 transition-colors duration-150 hover:border-white/35 hover:bg-white/[0.06] hover:text-white active:bg-[#f5f5f5] active:text-black ${heightCls}`}
       >
-        <Wand2 className="h-4 w-4" strokeWidth={variant === 'presets' ? 1.6 : 2} />
+        <Wand2 className="h-3.5 w-3.5" strokeWidth={1.6} />
         <span>Auto WB</span>
       </button>
       <button
         type="button"
         onClick={toggleEyedropper}
-        className={`flex items-center justify-center gap-2 border text-[13px] transition-colors ${heightCls} ${
-          eyedropperActive ? 'border-white bg-white text-black' : idlePickCls
+        className={`flex items-center justify-center gap-1.5 rounded-[2px] border text-[12px] font-medium transition-colors duration-150 ${heightCls} ${
+          eyedropperActive
+            ? 'border-[#f5f5f5] bg-[#f5f5f5] text-black'
+            : 'border-white/[0.12] bg-white/[0.02] text-white/75 hover:border-white/35 hover:bg-white/[0.06] hover:text-white'
         }`}
       >
-        <Pipette className="h-4 w-4" strokeWidth={variant === 'presets' ? 1.6 : 2} />
+        <Pipette className="h-3.5 w-3.5" strokeWidth={1.6} />
         <span>WB Pick</span>
       </button>
     </div>
+  );
+};
+
+const ToolResetButton: React.FC<{ toolId: AdjustToolId }> = ({ toolId }) => {
+  const editState = useEditorStore((s) => s.history.present);
+  const resetAdjustTool = useEditorStore((s) => s.resetAdjustTool);
+  const tool = ADJUST_TOOLS.find((t) => t.id === toolId);
+  if (!tool?.isModified(editState)) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => resetAdjustTool(toolId)}
+      title={`Reset all ${tool.label} adjustments`}
+      aria-label={`Reset all ${tool.label} adjustments`}
+      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[2px] border border-white/[0.12] bg-black text-white/55 transition-colors duration-150 hover:border-white/40 hover:bg-white/[0.07] hover:text-white"
+    >
+      <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.6} />
+    </button>
   );
 };
 
@@ -60,8 +81,8 @@ const SplitToneControls: React.FC = () => {
   const setFocus = useEditorStore((s) => s.setFocus);
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="grid grid-cols-3 gap-2">
+    <div className="flex flex-col gap-1.5">
+      <div className={`grid grid-cols-3 ${SEGMENT_GROUP_CLS}`}>
         {SPLIT_ZONES.map((z) => {
           const val = editState[z.id];
           const active = splitZone === z.id;
@@ -74,14 +95,12 @@ const SplitToneControls: React.FC = () => {
               key={z.id}
               type="button"
               onClick={() => setFocus({ splitZone: z.id })}
-              className={`flex h-11 items-center justify-center gap-1.5 border text-[12px] font-semibold transition-colors ${
-                active
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
+              className={`flex h-8 items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors duration-150 ${
+                active ? SEGMENT_ACTIVE : SEGMENT_IDLE
               }`}
             >
               <span
-                className="h-2.5 w-2.5 border border-current/40"
+                className="h-2 w-2 rounded-full border border-current/35"
                 style={{ backgroundColor: swatch }}
               />
               <span>{z.label}</span>
@@ -89,21 +108,22 @@ const SplitToneControls: React.FC = () => {
           );
         })}
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        {SPLIT_AXES.map((ax) => (
-          <button
-            key={ax}
-            type="button"
-            onClick={() => setFocus({ splitAxis: ax })}
-            className={`h-11 border text-[13px] font-semibold capitalize transition-colors ${
-              splitAxis === ax
-                ? 'border-white bg-white text-black'
-                : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
-            }`}
-          >
-            {ax}
-          </button>
-        ))}
+      <div className="flex items-center gap-1.5">
+        <div className={`grid flex-1 grid-cols-2 ${SEGMENT_GROUP_CLS}`}>
+          {SPLIT_AXES.map((ax) => (
+            <button
+              key={ax}
+              type="button"
+              onClick={() => setFocus({ splitAxis: ax })}
+              className={`h-8 text-[12px] font-medium capitalize transition-colors duration-150 ${
+                splitAxis === ax ? SEGMENT_ACTIVE : SEGMENT_IDLE
+              }`}
+            >
+              {ax}
+            </button>
+          ))}
+        </div>
+        <ToolResetButton toolId="splitTone" />
       </div>
     </div>
   );
@@ -116,7 +136,7 @@ const HslControls: React.FC = () => {
   const setFocus = useEditorStore((s) => s.setFocus);
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       <div className="grid grid-cols-8 gap-1.5">
         {HSL_BAND_ORDER.map((band: HslBandKey) => {
           const meta = HSL_BAND_META[band];
@@ -130,33 +150,34 @@ const HslControls: React.FC = () => {
               type="button"
               title={meta.label}
               onClick={() => setFocus({ hslBand: band })}
-              className={`flex h-9 items-center justify-center transition-all ${
+              className={`flex h-7 items-center justify-center rounded-[2px] transition-all duration-150 ${
                 active
-                  ? 'ring-2 ring-white ring-offset-1 ring-offset-black'
-                  : 'opacity-75 hover:opacity-100'
+                  ? 'ring-[1.5px] ring-white ring-offset-2 ring-offset-black'
+                  : 'opacity-70 hover:opacity-100'
               }`}
               style={{ backgroundColor: meta.swatch }}
             >
-              {modified && <span className="h-2 w-2 bg-white" />}
+              {modified && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
             </button>
           );
         })}
       </div>
-      <div className="grid grid-cols-3 gap-2">
-        {HSL_AXES.map((ax) => (
-          <button
-            key={ax.id}
-            type="button"
-            onClick={() => setFocus({ hslAxis: ax.id })}
-            className={`h-11 border text-[13px] font-semibold transition-colors ${
-              hslAxis === ax.id
-                ? 'border-white bg-white text-black'
-                : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
-            }`}
-          >
-            {ax.label}
-          </button>
-        ))}
+      <div className="flex items-center gap-1.5">
+        <div className={`grid flex-1 grid-cols-3 ${SEGMENT_GROUP_CLS}`}>
+          {HSL_AXES.map((ax) => (
+            <button
+              key={ax.id}
+              type="button"
+              onClick={() => setFocus({ hslAxis: ax.id })}
+              className={`h-8 text-[12px] font-medium transition-colors duration-150 ${
+                hslAxis === ax.id ? SEGMENT_ACTIVE : SEGMENT_IDLE
+              }`}
+            >
+              {ax.label}
+            </button>
+          ))}
+        </div>
+        <ToolResetButton toolId="hsl" />
       </div>
     </div>
   );
@@ -176,8 +197,8 @@ const LightShapeControls: React.FC = () => {
   ];
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => {
@@ -188,10 +209,10 @@ const LightShapeControls: React.FC = () => {
               lightShape: { ...p.lightShape, enabled: !p.lightShape.enabled },
             }));
           }}
-          className={`h-11 flex-1 border text-[13px] font-semibold transition-colors ${
+          className={`h-8 flex-1 rounded-[2px] border text-[12px] font-medium transition-colors duration-150 ${
             lightShape.enabled
-              ? 'border-white bg-white text-black'
-              : 'border-white/25 bg-black text-white hover:border-white'
+              ? 'border-[#f5f5f5] bg-[#f5f5f5] text-black'
+              : 'border-white/[0.14] bg-white/[0.02] text-white/80 hover:border-white/35 hover:text-white'
           }`}
         >
           {lightShape.enabled ? 'Light On' : 'Enable Light'}
@@ -215,7 +236,7 @@ const LightShapeControls: React.FC = () => {
                   },
                 }));
               }}
-              className="h-11 border border-white/25 bg-black px-3.5 text-[13px] font-medium text-white hover:border-white"
+              className="h-8 rounded-[2px] border border-white/[0.14] bg-black px-2.5 text-[12px] font-medium text-white/80 transition-colors hover:border-white/35 hover:text-white"
             >
               {lightShape.type === 'linear' ? 'Linear' : 'Radial'}
             </button>
@@ -228,10 +249,10 @@ const LightShapeControls: React.FC = () => {
                   lightShape: { ...p.lightShape, invert: !p.lightShape.invert },
                 }));
               }}
-              className={`h-11 border px-3 text-[13px] font-medium ${
+              className={`h-8 rounded-[2px] border px-2.5 text-[12px] font-medium transition-colors ${
                 lightShape.invert
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/25 bg-black text-white/75 hover:border-white hover:text-white'
+                  ? 'border-[#f5f5f5] bg-[#f5f5f5] text-black'
+                  : 'border-white/[0.14] bg-black text-white/65 hover:border-white/35 hover:text-white'
               }`}
             >
               Invert
@@ -252,25 +273,23 @@ const LightShapeControls: React.FC = () => {
                   },
                 }));
               }}
-              className="flex h-11 w-11 items-center justify-center border border-white/25 bg-black text-white/75 hover:border-white hover:text-white"
+              className="flex h-8 w-8 items-center justify-center rounded-[2px] border border-white/[0.14] bg-black text-white/60 transition-colors hover:border-white/35 hover:text-white"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
             </button>
           </>
         )}
       </div>
 
       {lightShape.enabled && (
-        <div className="flex gap-2">
+        <div className={`flex ${SEGMENT_GROUP_CLS}`}>
           {params.map((lp) => (
             <button
               key={lp.id}
               type="button"
               onClick={() => setFocus({ lightParam: lp.id })}
-              className={`h-11 flex-1 border text-[13px] font-semibold transition-colors ${
-                lightParam === lp.id
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
+              className={`h-8 flex-1 text-[12px] font-medium transition-colors duration-150 ${
+                lightParam === lp.id ? SEGMENT_ACTIVE : SEGMENT_IDLE
               }`}
             >
               {lp.label}
@@ -293,6 +312,8 @@ export const SubControlPanel: React.FC = () => {
     ? focus.filmParam
     : (filmParams[0]?.id ?? 'filmStrength');
 
+  const activeStock = editState.filmStock !== 'none' ? FILM_STOCKS[editState.filmStock] : null;
+
   const showFilmSubControls =
     focus.mode === 'presets' && focus.presetControl === 'film' && filmParams.length > 0;
 
@@ -313,27 +334,35 @@ export const SubControlPanel: React.FC = () => {
   }
 
   return (
-    <div className="relative shrink-0 border-t border-white/15 bg-black p-4">
+    <div className="relative shrink-0 border-t border-white/[0.08] bg-black px-4 py-3">
       {showHints && (showFilmSubControls || showAdjustSubControls) && (
         <Keycap className="absolute -top-2.5 right-4 z-20">Enter</Keycap>
       )}
 
       {showFilmSubControls && (
-        <div className="flex gap-2">
-          {filmParams.map((fp) => (
-            <button
-              key={fp.id}
-              type="button"
-              onClick={() => setFocus({ presetControl: 'film', filmParam: fp.id })}
-              className={`h-11 flex-1 border px-2 text-[12px] font-semibold transition-colors ${
-                activeFilmParam === fp.id
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
-              }`}
-            >
-              {fp.label}
-            </button>
-          ))}
+        <div className="flex flex-col gap-2">
+          {activeStock && (
+            <div className="flex items-baseline justify-between gap-2 text-[11px]">
+              <span className="shrink-0 font-mono font-medium text-white/75">
+                {activeStock.name}
+              </span>
+              <span className="truncate text-white/32">{activeStock.description}</span>
+            </div>
+          )}
+          <div className={`flex ${SEGMENT_GROUP_CLS}`}>
+            {filmParams.map((fp) => (
+              <button
+                key={fp.id}
+                type="button"
+                onClick={() => setFocus({ presetControl: 'film', filmParam: fp.id })}
+                className={`h-8 flex-1 px-2 text-[11.5px] font-medium transition-colors duration-150 ${
+                  activeFilmParam === fp.id ? SEGMENT_ACTIVE : SEGMENT_IDLE
+                }`}
+              >
+                {fp.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -351,40 +380,42 @@ export const SubControlPanel: React.FC = () => {
       {focus.mode === 'adjust' && focus.adjustTool === 'light' && <LightShapeControls />}
 
       {focus.mode === 'adjust' && focus.adjustTool === 'grain' && (
-        <div className="grid grid-cols-3 gap-2">
-          {GRAIN_PARAMS.map((gp) => (
-            <button
-              key={gp.id}
-              type="button"
-              onClick={() => setFocus({ grainParam: gp.id })}
-              className={`h-11 border text-[13px] font-semibold transition-colors ${
-                focus.grainParam === gp.id
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
-              }`}
-            >
-              {gp.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-1.5">
+          <div className={`grid flex-1 grid-cols-3 ${SEGMENT_GROUP_CLS}`}>
+            {GRAIN_PARAMS.map((gp) => (
+              <button
+                key={gp.id}
+                type="button"
+                onClick={() => setFocus({ grainParam: gp.id })}
+                className={`h-8 text-[12px] font-medium transition-colors duration-150 ${
+                  focus.grainParam === gp.id ? SEGMENT_ACTIVE : SEGMENT_IDLE
+                }`}
+              >
+                {gp.label}
+              </button>
+            ))}
+          </div>
+          <ToolResetButton toolId="grain" />
         </div>
       )}
 
       {focus.mode === 'adjust' && focus.adjustTool === 'halation' && (
-        <div className="grid grid-cols-2 gap-2">
-          {HALATION_PARAMS.map((hp) => (
-            <button
-              key={hp.id}
-              type="button"
-              onClick={() => setFocus({ halationParam: hp.id })}
-              className={`h-11 border text-[13px] font-semibold transition-colors ${
-                focus.halationParam === hp.id
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/20 bg-black text-white/60 hover:border-white hover:text-white'
-              }`}
-            >
-              {hp.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-1.5">
+          <div className={`grid flex-1 grid-cols-2 ${SEGMENT_GROUP_CLS}`}>
+            {HALATION_PARAMS.map((hp) => (
+              <button
+                key={hp.id}
+                type="button"
+                onClick={() => setFocus({ halationParam: hp.id })}
+                className={`h-8 text-[12px] font-medium transition-colors duration-150 ${
+                  focus.halationParam === hp.id ? SEGMENT_ACTIVE : SEGMENT_IDLE
+                }`}
+              >
+                {hp.label}
+              </button>
+            ))}
+          </div>
+          <ToolResetButton toolId="halation" />
         </div>
       )}
     </div>

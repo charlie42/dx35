@@ -31,3 +31,46 @@ vec3 applyWhiteBalance(vec3 lin, float temp, float tint) {
   float lAfter = luma(balanced) + 1e-5;
   return balanced * mix(1.0, lBefore / lAfter, 0.65);
 }
+
+/**
+ * Maps output top-down UV [0,1]^2 through crop, inverse 3D homography, radial lens
+ * distortion, flips, and quarter-turn orientation into raw source texture top-down UV.
+ * Returns raw UV and writes `inBounds` in [0, 1] (0 outside valid source image).
+ */
+vec2 mapGeometryUv(
+  vec2 outUv,
+  vec4 cropRect,
+  mat3 invMat,
+  vec2 normSize,
+  float lensK1,
+  int rot90,
+  vec2 flipMask,
+  out float inBounds
+) {
+  vec2 rectUv = cropRect.xy + outUv * cropRect.zw;
+  vec2 rSensor = (rectUv - 0.5) * normSize;
+  vec3 proj = invMat * vec3(rSensor, 1.0);
+  if (proj.z <= 1e-4) {
+    inBounds = 0.0;
+    return vec2(0.5);
+  }
+  vec2 p = proj.xy / proj.z;
+  if (abs(lensK1) > 1e-5) {
+    float r2 = dot(p, p) * 2.0;
+    p *= max(0.25, 1.0 + lensK1 * r2);
+  }
+  vec2 oriUv = p / max(normSize, vec2(1e-4)) + 0.5;
+  float inside =
+    step(0.0, oriUv.x) * step(oriUv.x, 1.0) *
+    step(0.0, oriUv.y) * step(oriUv.y, 1.0);
+  inBounds = inside;
+
+  vec2 clampedOri = clamp(oriUv, 0.0, 1.0);
+  float fu = flipMask.x > 0.5 ? 1.0 - clampedOri.x : clampedOri.x;
+  float fv = flipMask.y > 0.5 ? 1.0 - clampedOri.y : clampedOri.y;
+
+  if (rot90 == 1) return vec2(fv, 1.0 - fu);
+  if (rot90 == 2) return vec2(1.0 - fu, 1.0 - fv);
+  if (rot90 == 3) return vec2(1.0 - fv, fu);
+  return vec2(fu, fv);
+}
