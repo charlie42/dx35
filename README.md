@@ -2,6 +2,8 @@
 
 A fast, minimalist, 100% local film emulation and darkroom photo editor built with **WebGL2**, **React**, **TypeScript**, and **Zustand**.
 
+**Try it live:** https://charlie42.github.io/dx35/
+
 DX35 models real 35mm film color science, subtractive OKLab color density, physical dual-scale halation, per-layer optical emulsion softness, chemical DIR couplers, and 3-population Poisson silver-halide / C-41 dye-cloud grain — all running at 60fps in the browser with full-resolution export.
 
 ---
